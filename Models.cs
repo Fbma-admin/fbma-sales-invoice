@@ -86,8 +86,6 @@ public sealed class BookingApiOptions
 {
     [Required, Url]
     public string BaseUrl { get; set; } = "";
-    [Required, MinLength(32)]
-    public string ApiKey { get; set; } = "";
 }
 
 public sealed record LiveBooking(

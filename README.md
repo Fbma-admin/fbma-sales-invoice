@@ -18,7 +18,6 @@ Security__ApiKey
 Security__AdminUsername
 Security__AdminPassword
 BookingApi__BaseUrl
-BookingApi__ApiKey
 ConnectionStrings__SalesDatabase
 Smtp__Host
 Smtp__Port
@@ -31,7 +30,7 @@ Organization__InternalEmails__0
 Organization__InternalEmails__1
 ```
 
-`BookingApi__ApiKey` must match the CMS `Commerce__SalesManagementApiKey`. The sales portal uses it only for its server-to-server, read-only live worksheet request; it is never sent to the browser.
+The existing `Security__ApiKey` must match the CMS `Commerce__SalesManagementApiKey`. The sales portal uses it only for trusted server-to-server requests; it is never sent to the browser.
 
 For the current Microsoft 365 mailbox, the host is `smtp.office365.com`, the port is `587`, TLS is enabled, and both the username and sender are `developer@fbma.org.ae`. Supply only `Smtp__Password` from the protected on-premises server environment. Do not commit it to this project.
 
@@ -83,7 +82,6 @@ dotnet user-secrets set "Security:ApiKey" "YOUR_RANDOM_API_KEY_AT_LEAST_32_CHARA
 dotnet user-secrets set "Security:AdminUsername" "admin"
 dotnet user-secrets set "Security:AdminPassword" "YOUR_RANDOM_ADMIN_PASSWORD"
 dotnet user-secrets set "BookingApi:BaseUrl" "https://YOUR-CMS-HOST/"
-dotnet user-secrets set "BookingApi:ApiKey" "YOUR_RANDOM_API_KEY_AT_LEAST_32_CHARACTERS"
 # Add SMTP settings only when you intentionally want local email delivery.
 ```
 

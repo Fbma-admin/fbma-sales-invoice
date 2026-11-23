@@ -65,7 +65,6 @@ resource app 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'Security__AdminUsername', value: adminUsername }
         { name: 'Security__AdminPassword', value: adminPassword }
         { name: 'BookingApi__BaseUrl', value: bookingApiBaseUrl }
-        { name: 'BookingApi__ApiKey', value: apiKey }
         { name: 'Smtp__Password', value: smtpPassword }
         { name: 'ASPNETCORE_ENVIRONMENT', value: 'Production' }
       ]
