@@ -21,9 +21,20 @@ var securityOptions = builder.Services.AddOptions<SecurityOptions>()
 if (builder.Environment.IsProduction())
     securityOptions.ValidateDataAnnotations().ValidateOnStart();
 builder.Services.Configure<SmtpOptions>(builder.Configuration.GetSection("Smtp"));
+var bookingApiOptions = builder.Services.AddOptions<BookingApiOptions>()
+    .Bind(builder.Configuration.GetSection("BookingApi"));
+if (builder.Environment.IsProduction())
+    bookingApiOptions.ValidateDataAnnotations().ValidateOnStart();
 builder.Services.AddSingleton<SalesDatabase>();
 builder.Services.AddSingleton<ReceiptPdfService>();
 builder.Services.AddSingleton<ReceiptEmailService>();
+builder.Services.AddHttpClient<BookingWorksheetClient>((services, client) =>
+{
+    var options = services.GetRequiredService<IOptions<BookingApiOptions>>().Value;
+    if (Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var baseAddress))
+        client.BaseAddress = baseAddress;
+    client.Timeout = TimeSpan.FromSeconds(15);
+});
 builder.Services.AddAntiforgery(options => options.HeaderName = "X-CSRF-TOKEN");
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
@@ -64,6 +75,7 @@ app.Use(async (context, next) =>
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseStaticFiles();
 
 app.MapGet("/login", (HttpContext context, IAntiforgery antiforgery, IOptions<OrganizationOptions> organization) =>
 {
@@ -149,6 +161,44 @@ app.MapGet("/sales/export.pdf", async (string? from, string? to, string? period,
         $"fbma-sales-{DateTime.UtcNow:yyyy-MM-dd}.pdf");
 }).RequireAuthorization();
 
+app.MapGet("/api/live-bookings", async (BookingWorksheetClient client, CancellationToken cancellationToken) =>
+{
+    try
+    {
+        return Results.Ok(await client.GetAsync(cancellationToken));
+    }
+    catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException)
+    {
+        return Results.Problem("Live booking data is temporarily unavailable.", statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).RequireAuthorization();
+
+app.MapGet("/live-bookings/export.csv", async (BookingWorksheetClient client, CancellationToken cancellationToken) =>
+{
+    var response = await client.GetAsync(cancellationToken);
+    var csv = new StringBuilder("Customer / Staff Name,Facility,Booking Type,Booking Date,Booking Time,Booked On\r\n");
+    foreach (var booking in response.Data)
+    {
+        csv.AppendLine(string.Join(',', new[]
+        {
+            Csv(booking.CustomerName), Csv(booking.Facility), Csv(booking.BookingType),
+            Csv(booking.BookingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+            Csv(booking.BookingTime), Csv(booking.BookedOn.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))
+        }));
+    }
+    return Results.File(Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray(),
+        "text/csv; charset=utf-8", $"fbma-live-bookings-{DateTime.UtcNow:yyyy-MM-dd}.csv");
+}).RequireAuthorization();
+
+app.MapGet("/live-bookings", (HttpContext context, IAntiforgery antiforgery,
+    IOptions<OrganizationOptions> organization) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var csrfToken = antiforgery.GetAndStoreTokens(context).RequestToken ?? "";
+    return Results.Content(LiveBookingPage(organization.Value.Name,
+        context.User.Identity?.Name ?? "Administrator", csrfToken), "text/html");
+}).RequireAuthorization();
+
 app.MapPost("/api/costs", async (HttpContext context, CostRequest request, SalesDatabase database,
     IOptions<SecurityOptions> security) =>
 {
@@ -194,6 +244,13 @@ static bool SecureEquals(string? supplied, string expected)
 }
 
 static string H(string? value) => WebUtility.HtmlEncode(value ?? "");
+
+static string Csv(string? value)
+{
+    var safe = value ?? "";
+    if (safe.Length > 0 && "=+-@".Contains(safe[0])) safe = "'" + safe;
+    return $"\"{safe.Replace("\"", "\"\"")}\"";
+}
 
 static IResult? Validate<T>(T request)
 {
@@ -254,10 +311,17 @@ static string Dashboard(string organization, string username, string csrfToken, 
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{{H(organization)}}} Sales Management</title><style>
 :root{--ink:#24191d;--muted:#796b70;--brand:#6c1830;--accent:#ef4b31;--line:#eadfe2;--bg:#f7f3f1}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px Arial,sans-serif}.top{padding:24px 5%;color:white;background:linear-gradient(120deg,var(--brand),var(--accent));display:flex;justify-content:space-between;align-items:center;gap:20px}.top h1{margin:0 0 5px;font-size:28px}.account{display:flex;align-items:center;gap:12px}.account button,.button{border:1px solid #ffffff99;border-radius:8px;padding:9px 13px;background:transparent;color:inherit;font:inherit;font-weight:700;cursor:pointer;text-decoration:none}.wrap{width:min(1180px,92%);margin:24px auto}.filters{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-bottom:18px;padding:16px;background:#fff;border:1px solid var(--line);border-radius:14px}.filters label{display:grid;gap:6px;color:var(--muted);font-size:12px;font-weight:700}.filters input{padding:9px;border:1px solid var(--line);border-radius:8px;font:inherit}.filters .button{background:#fff;color:var(--brand);border:1px solid var(--brand)}.filters .apply,.filters .active{background:var(--brand);color:#fff}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.card,.panel{background:white;border:1px solid var(--line);border-radius:14px;padding:20px}.label{color:var(--muted);text-transform:uppercase;font-size:11px;letter-spacing:1px}.value{font-size:28px;font-weight:700;margin-top:8px}.panel{margin-top:18px;overflow:auto}.panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}.panel h2{margin:0}.panel .button{background:var(--brand);color:white;border:0}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:left;padding:12px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-size:11px;text-transform:uppercase}.money{font-weight:700}.status{padding:5px 9px;border-radius:20px;background:#e7f6ed;color:#17683b}a{color:var(--brand);font-weight:700}@media(max-width:720px){.cards{grid-template-columns:1fr}.top{align-items:flex-start;flex-direction:column}}
-</style></head><body><header class="top"><div><h1>{{{H(organization)}}}</h1><div>Cloud sales and invoice management</div></div><div class="account"><span>{{{H(username)}}}</span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button type="submit">Sign out</button></form></div></header><main class="wrap">
+</style></head><body><header class="top"><div><h1>{{{H(organization)}}}</h1><div>Cloud sales and invoice management</div></div><div class="account"><a class="button" href="/live-bookings">Live Booking Worksheet</a><span>{{{H(username)}}}</span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button type="submit">Sign out</button></form></div></header><main class="wrap">
 <form class="filters" method="get" action="/"><label>From<input type="date" name="from" value="{{{from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><label>To<input type="date" name="to" value="{{{to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><button class="button apply" type="submit">Apply dates</button><a class="button {{{(period == "week" ? "active" : "")}}}" href="/?period=week">This week</a><a class="button {{{(period == "month" ? "active" : "")}}}" href="/?period=month">This month</a><a class="button {{{(period == "all" ? "active" : "")}}}" href="/">All time</a></form>
 <section class="cards"><div class="card"><div class="label">Total collected</div><div class="value">{{{revenue:N2}}} AED</div></div><div class="card"><div class="label">Recorded costs</div><div class="value">{{{costs:N2}}} AED</div></div><div class="card"><div class="label">Net</div><div class="value">{{{revenue - costs:N2}}} AED</div><div>{{{count}}} sales</div></div></section>
 <section class="panel"><div class="panel-head"><h2>Sales</h2><a class="button" href="/sales/export.pdf{{{FilterQuery(from, to)}}}">Export filtered PDF</a></div><table><thead><tr><th>Invoice</th><th>Order ID</th><th>Customer</th><th>Item</th><th>Paid</th><th>Total</th><th>Email</th><th>Invoice PDF</th></tr></thead><tbody>{{{sales}}}</tbody></table></section>
 <section class="panel"><h2>Costs</h2><table><thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Amount (AED)</th><th>Notes</th></tr></thead><tbody>{{{costRows}}}</tbody></table></section>
 </main></body></html>
+""";
+
+static string LiveBookingPage(string organization, string username, string csrfToken) => $$$"""
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live Booking Worksheet | {{{H(organization)}}}</title><style>
+:root{--ink:#202124;--muted:#5f6368;--brand:#6c1830;--line:#dadce0;--bg:#f8f9fa}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px Arial,sans-serif}.top{padding:16px 3%;background:#fff;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:16px}.top h1{font-size:20px;margin:0}.account,.actions,.filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.button,button{border:1px solid var(--line);border-radius:6px;padding:9px 13px;background:#fff;color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}.primary{background:var(--brand);color:#fff;border-color:var(--brand)}.wrap{width:96%;margin:18px auto}.toolbar{background:#fff;border:1px solid var(--line);padding:12px;display:flex;justify-content:space-between;align-items:end;gap:14px}.filters label{display:grid;gap:5px;color:var(--muted);font-size:12px}.filters input,.filters select{min-width:145px;padding:8px;border:1px solid var(--line);border-radius:4px;background:#fff;font:inherit}.sheet{height:calc(100vh - 190px);min-height:420px;overflow:auto;background:#fff;border:1px solid var(--line);border-top:0}table{width:100%;border-collapse:separate;border-spacing:0;white-space:nowrap}th,td{padding:8px 10px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);text-align:left;height:36px}th{position:sticky;top:0;z-index:2;background:#f1f3f4;color:#3c4043;font-size:12px;cursor:pointer}.empty{text-align:center;color:var(--muted);padding:36px}.statusline{color:var(--muted);font-size:12px;margin-top:8px}.error{color:#b3261e}@media(max-width:760px){.top,.toolbar{align-items:flex-start;flex-direction:column}.sheet{height:60vh}}
+</style></head><body><header class="top"><div><h1>Live Booking Worksheet</h1><div>{{{H(organization)}}}</div></div><div class="account"><a class="button" href="/">Sales Management</a><span>{{{H(username)}}}</span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button type="submit">Sign out</button></form></div></header><main class="wrap"><section class="toolbar"><div class="filters"><label>Search name<input id="search" type="search" placeholder="Customer or staff"></label><label>Booking date<input id="booking-date" type="date"></label><label>Facility<select id="facility"><option value="">All facilities</option></select></label><label>Booking type<select id="booking-type"><option value="">All types</option><option>Paid Facility</option><option>Community Hub – Free</option></select></label></div><div class="actions"><button id="refresh" type="button">Refresh</button><a class="button primary" href="/live-bookings/export.csv">Export Excel</a></div></section><div class="sheet"><table><thead><tr><th data-sort="customerName">Customer / Staff Name</th><th data-sort="facility">Facility</th><th data-sort="bookingType">Booking Type</th><th data-sort="bookingDate">Booking Date</th><th data-sort="bookingTime">Booking Time</th><th data-sort="bookedOn">Booked On</th></tr></thead><tbody id="rows"><tr><td class="empty" colspan="6">Loading confirmed bookings…</td></tr></tbody></table></div><div id="updated" class="statusline">Last Updated: —</div></main><script src="/js/live-bookings.js" defer></script></body></html>
 """;

@@ -81,3 +81,21 @@ public sealed class SmtpOptions
     public string SenderEmail { get; set; } = "";
     public bool EnableSsl { get; set; } = true;
 }
+
+public sealed class BookingApiOptions
+{
+    [Required, Url]
+    public string BaseUrl { get; set; } = "";
+    [Required, MinLength(32)]
+    public string ApiKey { get; set; } = "";
+}
+
+public sealed record LiveBooking(
+    string CustomerName,
+    string Facility,
+    string BookingType,
+    DateTime BookingDate,
+    string BookingTime,
+    DateTime BookedOn);
+
+public sealed record LiveBookingResponse(IReadOnlyList<LiveBooking> Data, DateTimeOffset GeneratedAt);

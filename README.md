@@ -17,6 +17,8 @@ Do not put production secrets in `appsettings.json`. Set them through environmen
 Security__ApiKey
 Security__AdminUsername
 Security__AdminPassword
+BookingApi__BaseUrl
+BookingApi__ApiKey
 ConnectionStrings__SalesDatabase
 Smtp__Host
 Smtp__Port
@@ -28,6 +30,8 @@ Organization__VatPercent
 Organization__InternalEmails__0
 Organization__InternalEmails__1
 ```
+
+`BookingApi__ApiKey` must match the CMS `Commerce__SalesManagementApiKey`. The sales portal uses it only for its server-to-server, read-only live worksheet request; it is never sent to the browser.
 
 For the current Microsoft 365 mailbox, the host is `smtp.office365.com`, the port is `587`, TLS is enabled, and both the username and sender are `developer@fbma.org.ae`. Supply only `Smtp__Password` from the protected on-premises server environment. Do not commit it to this project.
 
@@ -78,6 +82,8 @@ dotnet user-secrets set "ConnectionStrings:SalesDatabase" \
 dotnet user-secrets set "Security:ApiKey" "YOUR_RANDOM_API_KEY_AT_LEAST_32_CHARACTERS"
 dotnet user-secrets set "Security:AdminUsername" "admin"
 dotnet user-secrets set "Security:AdminPassword" "YOUR_RANDOM_ADMIN_PASSWORD"
+dotnet user-secrets set "BookingApi:BaseUrl" "https://YOUR-CMS-HOST/"
+dotnet user-secrets set "BookingApi:ApiKey" "YOUR_RANDOM_API_KEY_AT_LEAST_32_CHARACTERS"
 # Add SMTP settings only when you intentionally want local email delivery.
 ```
 
@@ -89,7 +95,7 @@ dotnet build
 dotnet run --urls http://127.0.0.1:5080
 ```
 
-Verify `http://127.0.0.1:5080/health`, then open `http://127.0.0.1:5080/login` and sign in with the configured admin credentials. Each sales row has an **Invoice PDF** download, and **Export sales PDF** creates a paginated report of up to the latest 1,000 sales.
+Verify `http://127.0.0.1:5080/health`, then open `http://127.0.0.1:5080/login` and sign in with the configured admin credentials. Each sales row has an **Invoice PDF** download, and **Export sales PDF** creates a paginated report of up to the latest 1,000 sales. **Live Booking Worksheet** reads active confirmed facility bookings from the CMS every 30 seconds and does not copy or alter booking records.
 
 ## Database: SQL Server on Linux
 

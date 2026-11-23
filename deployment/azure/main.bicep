@@ -30,6 +30,9 @@ param smtpPassword string
 
 param adminUsername string = 'admin'
 
+@description('Public HTTPS base URL of the FBMA CMS/mobile booking API.')
+param bookingApiBaseUrl string
+
 resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
   name: '${appName}-plan'
   location: location
@@ -61,6 +64,8 @@ resource app 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'Security__ApiKey', value: apiKey }
         { name: 'Security__AdminUsername', value: adminUsername }
         { name: 'Security__AdminPassword', value: adminPassword }
+        { name: 'BookingApi__BaseUrl', value: bookingApiBaseUrl }
+        { name: 'BookingApi__ApiKey', value: apiKey }
         { name: 'Smtp__Password', value: smtpPassword }
         { name: 'ASPNETCORE_ENVIRONMENT', value: 'Production' }
       ]

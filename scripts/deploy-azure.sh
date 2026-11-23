@@ -19,7 +19,7 @@ set -a
 source .deployment.env
 set +a
 
-required=(AZURE_RESOURCE_GROUP AZURE_LOCATION AZURE_APP_NAME AZURE_RELAY_NAMESPACE ONPREM_SQL_HOST ONPREM_SQL_PORT ONPREM_SQL_CONNECTION_STRING APP_API_KEY APP_ADMIN_USERNAME APP_ADMIN_PASSWORD SMTP_PASSWORD)
+required=(AZURE_RESOURCE_GROUP AZURE_LOCATION AZURE_APP_NAME AZURE_RELAY_NAMESPACE ONPREM_SQL_HOST ONPREM_SQL_PORT ONPREM_SQL_CONNECTION_STRING BOOKING_API_BASE_URL APP_API_KEY APP_ADMIN_USERNAME APP_ADMIN_PASSWORD SMTP_PASSWORD)
 for variable_name in "${required[@]}"; do
   if [[ -z "${!variable_name:-}" || "${!variable_name}" == *replace-with* || "${!variable_name}" == *REPLACE* ]]; then
     echo "Set a production value for $variable_name in .deployment.env." >&2
@@ -38,6 +38,7 @@ deployment_output="$(az deployment group create \
     onPremSqlHost="$ONPREM_SQL_HOST" \
     onPremSqlPort="$ONPREM_SQL_PORT" \
     sqlConnectionString="$ONPREM_SQL_CONNECTION_STRING" \
+    bookingApiBaseUrl="$BOOKING_API_BASE_URL" \
     apiKey="$APP_API_KEY" \
     adminUsername="$APP_ADMIN_USERNAME" \
     adminPassword="$APP_ADMIN_PASSWORD" \
