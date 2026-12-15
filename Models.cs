@@ -94,6 +94,8 @@ public sealed record LiveBooking(
     string BookingType,
     DateTime BookingDate,
     string BookingTime,
-    DateTime BookedOn);
+    DateTime BookedOn,
+    string? BookingReference = null,
+    string? BookingStatus = null);
 
 public sealed record LiveBookingResponse(IReadOnlyList<LiveBooking> Data, DateTimeOffset GeneratedAt);

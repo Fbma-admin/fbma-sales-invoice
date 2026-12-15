@@ -161,33 +161,68 @@ app.MapGet("/sales/export.pdf", async (string? from, string? to, string? period,
         $"fbma-sales-{DateTime.UtcNow:yyyy-MM-dd}.pdf");
 }).RequireAuthorization();
 
-app.MapGet("/api/live-bookings", async (BookingWorksheetClient client, CancellationToken cancellationToken) =>
+app.MapGet("/api/live-bookings", async (string? search, string? reference, DateOnly? from, DateOnly? to,
+    string? facility, string? bookingType, string? status, string? sort, string? direction,
+    int? page, int? pageSize, BookingWorksheetClient client, CancellationToken cancellationToken) =>
 {
     try
     {
-        return Results.Ok(await client.GetAsync(cancellationToken));
+        var response = await client.GetAsync(cancellationToken);
+        var filters = new LiveBookingFilters(search, reference, from, to, facility, bookingType, status);
+        return Results.Ok(LiveBookingQuery.Create(response.Data, filters, sort, direction, page, pageSize));
     }
-    catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException)
+    catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
     {
         return Results.Problem("Live booking data is temporarily unavailable.", statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 }).RequireAuthorization();
 
-app.MapGet("/live-bookings/export.csv", async (BookingWorksheetClient client, CancellationToken cancellationToken) =>
+app.MapGet("/live-bookings/export.xlsx", async (string? search, string? reference, DateOnly? from, DateOnly? to,
+    string? facility, string? bookingType, string? status, BookingWorksheetClient client,
+    CancellationToken cancellationToken) =>
 {
-    var response = await client.GetAsync(cancellationToken);
-    var csv = new StringBuilder("Customer / Staff Name,Facility,Booking Type,Booking Date,Booking Time,Booked On\r\n");
-    foreach (var booking in response.Data)
+    try
     {
-        csv.AppendLine(string.Join(',', new[]
-        {
-            Csv(booking.CustomerName), Csv(booking.Facility), Csv(booking.BookingType),
-            Csv(booking.BookingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
-            Csv(booking.BookingTime), Csv(booking.BookedOn.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))
-        }));
+        var response = await client.GetAsync(cancellationToken);
+        var filters = new LiveBookingFilters(search, reference, from, to, facility, bookingType, status);
+        var workbook = LiveBookingExport.Create(response.Data.Where(filters.Matches).ToArray());
+        return Results.File(workbook,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            $"fbma-live-bookings-{DateTime.UtcNow:yyyy-MM-dd}.xlsx");
     }
-    return Results.File(Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray(),
-        "text/csv; charset=utf-8", $"fbma-live-bookings-{DateTime.UtcNow:yyyy-MM-dd}.csv");
+    catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
+    {
+        return Results.Problem("Live booking data is temporarily unavailable.", statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).RequireAuthorization();
+
+app.MapGet("/live-bookings/export.csv", async (string? search, string? reference, DateOnly? from, DateOnly? to,
+    string? facility, string? bookingType, string? status, BookingWorksheetClient client,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var response = await client.GetAsync(cancellationToken);
+        var filters = new LiveBookingFilters(search, reference, from, to, facility, bookingType, status);
+        var csv = new StringBuilder("Customer / Staff Name,Facility,Booking Type,Booking Date,Booking Time,Booked On,Booking Reference,Booking Status\r\n");
+        foreach (var booking in response.Data.Where(filters.Matches))
+        {
+            csv.AppendLine(string.Join(',', new[]
+            {
+                Csv(booking.CustomerName), Csv(booking.Facility), Csv(booking.BookingType),
+                Csv(LiveBookingExport.ToDubaiTime(booking.BookingDate).ToString("dd MMM yyyy", CultureInfo.InvariantCulture)),
+                Csv(LiveBookingExport.FormatBookingTime(booking.BookingTime)),
+                Csv(LiveBookingExport.ToDubaiTime(booking.BookedOn).ToString("dd MMM yyyy hh:mm tt", CultureInfo.InvariantCulture)),
+                Csv(booking.BookingReference), Csv(booking.BookingStatus)
+            }));
+        }
+        return Results.File(Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray(),
+            "text/csv; charset=utf-8", $"fbma-live-bookings-{DateTime.UtcNow:yyyy-MM-dd}.csv");
+    }
+    catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
+    {
+        return Results.Problem("Live booking data is temporarily unavailable.", statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
 }).RequireAuthorization();
 
 app.MapGet("/live-bookings", (HttpContext context, IAntiforgery antiforgery,
@@ -311,7 +346,7 @@ static string Dashboard(string organization, string username, string csrfToken, 
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{{H(organization)}}} Sales Management</title><style>
 :root{--ink:#24191d;--muted:#796b70;--brand:#6c1830;--accent:#ef4b31;--line:#eadfe2;--bg:#f7f3f1}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px Arial,sans-serif}.top{padding:24px 5%;color:white;background:linear-gradient(120deg,var(--brand),var(--accent));display:flex;justify-content:space-between;align-items:center;gap:20px}.top h1{margin:0 0 5px;font-size:28px}.account{display:flex;align-items:center;gap:12px}.account button,.button{border:1px solid #ffffff99;border-radius:8px;padding:9px 13px;background:transparent;color:inherit;font:inherit;font-weight:700;cursor:pointer;text-decoration:none}.wrap{width:min(1180px,92%);margin:24px auto}.filters{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-bottom:18px;padding:16px;background:#fff;border:1px solid var(--line);border-radius:14px}.filters label{display:grid;gap:6px;color:var(--muted);font-size:12px;font-weight:700}.filters input{padding:9px;border:1px solid var(--line);border-radius:8px;font:inherit}.filters .button{background:#fff;color:var(--brand);border:1px solid var(--brand)}.filters .apply,.filters .active{background:var(--brand);color:#fff}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.card,.panel{background:white;border:1px solid var(--line);border-radius:14px;padding:20px}.label{color:var(--muted);text-transform:uppercase;font-size:11px;letter-spacing:1px}.value{font-size:28px;font-weight:700;margin-top:8px}.panel{margin-top:18px;overflow:auto}.panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}.panel h2{margin:0}.panel .button{background:var(--brand);color:white;border:0}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:left;padding:12px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-size:11px;text-transform:uppercase}.money{font-weight:700}.status{padding:5px 9px;border-radius:20px;background:#e7f6ed;color:#17683b}a{color:var(--brand);font-weight:700}@media(max-width:720px){.cards{grid-template-columns:1fr}.top{align-items:flex-start;flex-direction:column}}
-</style></head><body><header class="top"><div><h1>{{{H(organization)}}}</h1><div>Cloud sales and invoice management</div></div><div class="account"><a class="button" href="/live-bookings">Live Booking Worksheet</a><span>{{{H(username)}}}</span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button type="submit">Sign out</button></form></div></header><main class="wrap">
+</style></head><body><header class="top"><div><h1>{{{H(organization)}}}</h1><div>Cloud sales and invoice management</div></div><div class="account"><a class="button" href="/live-bookings">Live Booking Management</a><span>{{{H(username)}}}</span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button type="submit">Sign out</button></form></div></header><main class="wrap">
 <form class="filters" method="get" action="/"><label>From<input type="date" name="from" value="{{{from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><label>To<input type="date" name="to" value="{{{to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><button class="button apply" type="submit">Apply dates</button><a class="button {{{(period == "week" ? "active" : "")}}}" href="/?period=week">This week</a><a class="button {{{(period == "month" ? "active" : "")}}}" href="/?period=month">This month</a><a class="button {{{(period == "all" ? "active" : "")}}}" href="/">All time</a></form>
 <section class="cards"><div class="card"><div class="label">Total collected</div><div class="value">{{{revenue:N2}}} AED</div></div><div class="card"><div class="label">Recorded costs</div><div class="value">{{{costs:N2}}} AED</div></div><div class="card"><div class="label">Net</div><div class="value">{{{revenue - costs:N2}}} AED</div><div>{{{count}}} sales</div></div></section>
 <section class="panel"><div class="panel-head"><h2>Sales</h2><a class="button" href="/sales/export.pdf{{{FilterQuery(from, to)}}}">Export filtered PDF</a></div><table><thead><tr><th>Invoice</th><th>Order ID</th><th>Customer</th><th>Item</th><th>Paid</th><th>Total</th><th>Email</th><th>Invoice PDF</th></tr></thead><tbody>{{{sales}}}</tbody></table></section>
@@ -321,7 +356,27 @@ static string Dashboard(string organization, string username, string csrfToken, 
 
 static string LiveBookingPage(string organization, string username, string csrfToken) => $$$"""
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Live Booking Worksheet | {{{H(organization)}}}</title><style>
-:root{--ink:#202124;--muted:#5f6368;--brand:#6c1830;--line:#dadce0;--bg:#f8f9fa}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px Arial,sans-serif}.top{padding:16px 3%;background:#fff;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:16px}.top h1{font-size:20px;margin:0}.account,.actions,.filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.button,button{border:1px solid var(--line);border-radius:6px;padding:9px 13px;background:#fff;color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}.primary{background:var(--brand);color:#fff;border-color:var(--brand)}.wrap{width:96%;margin:18px auto}.toolbar{background:#fff;border:1px solid var(--line);padding:12px;display:flex;justify-content:space-between;align-items:end;gap:14px}.filters label{display:grid;gap:5px;color:var(--muted);font-size:12px}.filters input,.filters select{min-width:145px;padding:8px;border:1px solid var(--line);border-radius:4px;background:#fff;font:inherit}.sheet{height:calc(100vh - 190px);min-height:420px;overflow:auto;background:#fff;border:1px solid var(--line);border-top:0}table{width:100%;border-collapse:separate;border-spacing:0;white-space:nowrap}th,td{padding:8px 10px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);text-align:left;height:36px}th{position:sticky;top:0;z-index:2;background:#f1f3f4;color:#3c4043;font-size:12px;cursor:pointer}.empty{text-align:center;color:var(--muted);padding:36px}.statusline{color:var(--muted);font-size:12px;margin-top:8px}.error{color:#b3261e}@media(max-width:760px){.top,.toolbar{align-items:flex-start;flex-direction:column}.sheet{height:60vh}}
-</style></head><body><header class="top"><div><h1>Live Booking Worksheet</h1><div>{{{H(organization)}}}</div></div><div class="account"><a class="button" href="/">Sales Management</a><span>{{{H(username)}}}</span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button type="submit">Sign out</button></form></div></header><main class="wrap"><section class="toolbar"><div class="filters"><label>Search name<input id="search" type="search" placeholder="Customer or staff"></label><label>Booking date<input id="booking-date" type="date"></label><label>Facility<select id="facility"><option value="">All facilities</option></select></label><label>Booking type<select id="booking-type"><option value="">All types</option><option>Paid Facility</option><option>Community Hub – Free</option></select></label></div><div class="actions"><button id="refresh" type="button">Refresh</button><a class="button primary" href="/live-bookings/export.csv">Export Excel</a></div></section><div class="sheet"><table><thead><tr><th data-sort="customerName">Customer / Staff Name</th><th data-sort="facility">Facility</th><th data-sort="bookingType">Booking Type</th><th data-sort="bookingDate">Booking Date</th><th data-sort="bookingTime">Booking Time</th><th data-sort="bookedOn">Booked On</th></tr></thead><tbody id="rows"><tr><td class="empty" colspan="6">Loading confirmed bookings…</td></tr></tbody></table></div><div id="updated" class="statusline">Last Updated: —</div></main><script src="/js/live-bookings.js" defer></script></body></html>
+<title>Live Booking Management | {{{H(organization)}}}</title><style>
+:root{color-scheme:light;--ink:#18181b;--muted:#71717a;--line:#e4e4e7;--surface:#fff;--canvas:#f5f5f6;--brand:#6c1830;--green:#15803d;--red:#b42318}
+*{box-sizing:border-box}body{margin:0;background:var(--canvas);color:var(--ink);font:14px/1.45 Arial,"Noto Sans Arabic",sans-serif}
+a{color:inherit;text-decoration:none}.top{min-height:72px;padding:12px clamp(16px,3vw,40px);background:var(--surface);border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:18px}
+.top h1{font-size:21px;line-height:1.25;margin:0 0 3px;font-weight:650;letter-spacing:-.02em}.subtitle{color:var(--muted);font-size:13px}.account,.actions,.quick-filters{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+.account{font-size:13px}.account form{margin:0}.button,button{min-height:38px;border:1px solid var(--line);border-radius:7px;padding:8px 12px;background:#fff;color:var(--ink);font:inherit;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px}.button:hover,button:hover{background:#fafafa}.primary{background:var(--brand);color:#fff;border-color:var(--brand)}.primary:hover{background:#571227}.button:disabled,button:disabled{opacity:.6;cursor:wait}
+.wrap{width:min(1480px,96%);margin:24px auto 28px}.live-meta{display:flex;align-items:center;gap:12px;margin:0 0 16px;color:var(--muted);font-size:12px}.live-pill{display:inline-flex;align-items:center;gap:6px;border-radius:20px;padding:3px 9px;background:#ecfdf3;color:#166534;font-weight:600}.live-pill:before{content:"";width:7px;height:7px;border-radius:50%;background:#22a447}.live-pill.pending{background:#f4f4f5;color:#52525b}.live-pill.pending:before{background:#a1a1aa}.live-pill.offline{background:#fef2f2;color:#991b1b}.live-pill.offline:before{background:#dc2626}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:20px}.card{background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:16px 18px;min-height:98px}.card-label{color:var(--muted);font-size:13px}.card-value{font-size:27px;font-weight:650;letter-spacing:-.03em;margin-top:6px}.card-note{color:var(--muted);font-size:11px;margin-top:3px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:9px;overflow:hidden}.panel-head{padding:17px 18px 14px;display:flex;justify-content:space-between;align-items:center;gap:12px}.panel-head h2{margin:0;font-size:16px;font-weight:650}.filter-area{padding:0 18px 16px;border-bottom:1px solid var(--line)}.filters{display:grid;grid-template-columns:minmax(200px,1.8fr) minmax(150px,1fr) repeat(4,minmax(135px,1fr));gap:10px}
+[hidden]{display:none!important}.filters label{display:grid;gap:5px;color:#52525b;font-size:12px;font-weight:600}.filters input,.filters select{width:100%;min-height:38px;padding:8px 10px;border:1px solid #d4d4d8;border-radius:6px;background:#fff;color:var(--ink);font:inherit;font-weight:400}.filters input:focus,.filters select:focus{outline:2px solid #6c183033;border-color:var(--brand)}
+.quick-row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px}.quick-filters{gap:6px}.quick-filters button{min-height:31px;padding:5px 10px;font-size:12px;font-weight:500;color:#52525b}.quick-filters button.active{border-color:#a1a1aa;color:var(--ink);background:#f4f4f5}.clear{padding-inline:10px;color:#52525b;font-size:12px;min-height:31px}
+.table-scroll{max-height:min(65vh,760px);min-height:160px;overflow:auto}table{width:100%;border-collapse:separate;border-spacing:0;text-align:left;white-space:nowrap}th,td{padding:0 14px;text-align:left;border-bottom:1px solid #eeeeef}th{position:sticky;top:0;z-index:2;height:42px;background:#fafafa;color:#52525b;font-size:12px;font-weight:650}th button{border:0;background:transparent;padding:0;min-height:unset;font:inherit;color:inherit;font-weight:inherit}th button:hover{background:transparent;color:var(--ink)}td{height:50px;font-size:13px;color:#3f3f46}tbody tr:hover{background:#fafafa}.customer{font-weight:600;color:#18181b}.subtle{color:#71717a}.tag{display:inline-flex;border:1px solid #e4e4e7;border-radius:20px;padding:3px 8px;color:#52525b;font-size:11px}.empty{text-align:center;color:var(--muted);padding:48px 16px;white-space:normal}.skeleton{display:inline-block;width:90px;height:12px;border-radius:4px;background:#ededee}
+.table-footer{min-height:55px;padding:10px 16px;display:flex;justify-content:space-between;align-items:center;gap:14px;color:var(--muted);font-size:12px}.pagination{display:flex;align-items:center;gap:8px}.pagination select{min-height:32px;border:1px solid var(--line);border-radius:6px;background:#fff;padding:4px 8px;font:inherit}.pagination button{min-height:31px;padding:5px 10px;font-size:12px}.error-banner{display:none;margin:0 0 16px;padding:10px 13px;border:1px solid #fecaca;border-radius:7px;background:#fff7f7;color:#991b1b;font-size:13px}.error-banner.visible{display:block}
+@media(max-width:1050px){.filters{grid-template-columns:repeat(3,minmax(0,1fr))}.cards{gap:10px}}
+@media(max-width:700px){.top{align-items:flex-start;flex-direction:column;padding:14px 4%}.account{width:100%;justify-content:space-between}.wrap{width:92%;margin:18px auto}.cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.card{min-height:88px;padding:13px}.card-value{font-size:23px}.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.filter-search{grid-column:span 2}.panel-head{align-items:flex-start;padding:14px}.filter-area{padding:0 14px 14px}.quick-row{align-items:flex-start;flex-direction:column}.table-scroll{max-height:62vh}table{min-width:940px}.table-footer{align-items:flex-start;flex-direction:column}.pagination{width:100%;justify-content:space-between}}
+@media(max-width:420px){.account{gap:6px;font-size:12px}.account .button, .account button{padding:7px 9px}.cards{gap:7px}.filters{grid-template-columns:1fr}.filter-search{grid-column:auto}.actions .button,.actions button{padding-inline:9px}}
+</style></head><body><header class="top"><div><h1>Live Booking Management</h1><div class="subtitle">{{{H(organization)}}}</div></div><div class="account"><a class="button" href="/">Sales Management</a><span>{{{H(username)}}}</span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button type="submit">Sign Out</button></form></div></header><main class="wrap">
+<div class="live-meta"><span id="live-indicator" class="live-pill pending">Connecting</span><span id="updated">Waiting for first synchronization…</span></div><div id="connection-warning" class="error-banner" role="status"></div>
+<section class="cards" aria-label="Booking summary"><article class="card"><div class="card-label">Total Bookings</div><div class="card-value" id="total-count"><span class="skeleton"></span></div><div class="card-note">All active confirmed bookings</div></article><article class="card"><div class="card-label">Today's Bookings</div><div class="card-value" id="today-count"><span class="skeleton"></span></div><div class="card-note">Booking date in Asia/Dubai</div></article><article class="card"><div class="card-label">Paid Facility Bookings</div><div class="card-value" id="paid-count"><span class="skeleton"></span></div><div class="card-note">Classified as Paid Facility</div></article><article class="card"><div class="card-label">Community Hub Bookings</div><div class="card-value" id="community-count"><span class="skeleton"></span></div><div class="card-note">Classified as Community Hub free</div></article></section>
+<section class="panel"><div class="panel-head"><h2>Booking Records</h2><div class="actions"><button id="refresh" type="button" aria-label="Refresh bookings">Refresh</button><a id="export" class="button primary" href="/live-bookings/export.xlsx" aria-label="Export all filtered bookings to Excel">↓ Export Excel</a></div></div>
+<div class="filter-area"><div class="filters"><label class="filter-search">Customer or staff name<input id="search" type="search" placeholder="Search names"></label><label id="reference-filter" hidden>Booking reference<input id="reference" type="search" placeholder="Search reference"></label><label>From date<input id="from-date" type="date"></label><label>To date<input id="to-date" type="date"></label><label>Facility<select id="facility"><option value="">All facilities</option></select></label><label>Booking type<select id="booking-type"><option value="">All types</option><option value="Paid Facility">Paid Facility</option><option value="Community Hub – Free">Community Hub – Free</option></select></label><label id="status-filter" hidden>Booking status<select id="status"><option value="">All statuses</option></select></label></div><div class="quick-row"><div class="quick-filters" aria-label="Quick date filters"><button type="button" data-range="today">Today</button><button type="button" data-range="tomorrow">Tomorrow</button><button type="button" data-range="week">This Week</button><button type="button" data-range="month">This Month</button><button type="button" data-range="all" class="active">All Dates</button></div><button id="clear-filters" class="clear" type="button">Clear Filters</button></div></div>
+<div class="table-scroll" id="table-scroll"><table><thead><tr><th><button data-sort="customerName">Customer / Staff Name <span></span></button></th><th><button data-sort="facility">Facility <span></span></button></th><th>Booking Type</th><th><button data-sort="bookingDate">Booking Date <span></span></button></th><th>Booking Time</th><th><button data-sort="bookedOn">Booked On <span></span></button></th><th id="reference-heading" hidden>Booking Reference</th><th id="status-heading" hidden>Booking Status</th></tr></thead><tbody id="rows"><tr><td class="empty" colspan="8"><span class="skeleton"></span> &nbsp; Loading bookings…</td></tr></tbody></table></div>
+<div class="table-footer"><span id="record-count">Loading bookings…</span><div class="pagination"><label for="page-size">Rows</label><select id="page-size"><option>25</option><option>50</option><option>100</option></select><button id="previous" type="button" aria-label="Previous page">‹</button><span id="page-label">Page 1 of 1</span><button id="next" type="button" aria-label="Next page">›</button></div></div></section></main><script src="/js/live-bookings.js" defer></script></body></html>
 """;

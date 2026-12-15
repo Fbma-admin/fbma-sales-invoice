@@ -93,7 +93,9 @@ dotnet build
 dotnet run --urls http://127.0.0.1:5080
 ```
 
-Verify `http://127.0.0.1:5080/health`, then open `http://127.0.0.1:5080/login` and sign in with the configured admin credentials. Each sales row has an **Invoice PDF** download, and **Export sales PDF** creates a paginated report of up to the latest 1,000 sales. **Live Booking Worksheet** reads active confirmed facility bookings from the CMS every 30 seconds and does not copy or alter booking records.
+Verify `http://127.0.0.1:5080/health`, then open `http://127.0.0.1:5080/login` and sign in with the configured admin credentials. Each sales row has an **Invoice PDF** download, and **Export sales PDF** creates a paginated report of up to the latest 1,000 sales. **Live Booking Management** reads active confirmed facility bookings from the CMS every 15 seconds and does not copy or alter booking records. Its authenticated Excel export includes all rows matching the active filters.
+
+Booking search, filters, sorting, and pagination run in the authenticated sales app. The CMS `api/v2/bookings/live-worksheet` implementation is not included in this repository and currently supplies the full worksheet response; therefore each synchronization still retrieves that full upstream snapshot. Cursor-based or conditional synchronization requires support from the CMS endpoint before it can avoid full-history retrieval.
 
 ## Database: SQL Server on Linux
 
