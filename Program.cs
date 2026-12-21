@@ -77,6 +77,17 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.UseStaticFiles();
 
+app.MapGet("/assets/fbma-logo.jpg", (IWebHostEnvironment environment,
+    IOptions<OrganizationOptions> organization) =>
+{
+    var configuredPath = organization.Value.LogoPath.Replace('/', Path.DirectorySeparatorChar);
+    var logoPath = Path.GetFullPath(Path.Combine(environment.ContentRootPath, configuredPath));
+    var contentRoot = Path.GetFullPath(environment.ContentRootPath) + Path.DirectorySeparatorChar;
+    return logoPath.StartsWith(contentRoot, StringComparison.Ordinal) && File.Exists(logoPath)
+        ? Results.File(logoPath, "image/jpeg")
+        : Results.NotFound();
+});
+
 app.MapGet("/login", (HttpContext context, IAntiforgery antiforgery, IOptions<OrganizationOptions> organization) =>
 {
     if (context.User.Identity?.IsAuthenticated == true) return Results.Redirect("/");
@@ -254,11 +265,12 @@ app.MapGet("/", async (HttpContext context, string? from, string? to, string? pe
     var costs = await database.GetCostsAsync(1000, filter.From, filter.To);
     var revenue = sales.Sum(s => s.Total);
     var expense = costs.Sum(c => c.Amount);
-    var rows = string.Join("", sales.Select(s => $"<tr><td>{H(s.InvoiceNumber)}</td><td>{H(s.OrderId)}</td><td>{H(s.CustomerName)}</td><td>{H(s.ItemDescription)}</td><td>{s.PaymentDate.LocalDateTime:dd MMM yyyy}</td><td class='money'>{s.Total:N2} {H(s.Currency)}</td><td><span class='status'>{H(s.EmailStatus)}</span></td><td><a href='/api/sales/{s.Id}/receipt'>PDF</a></td></tr>"));
-    var costRows = string.Join("", costs.Select(c => $"<tr><td>{c.CostDate:dd MMM yyyy}</td><td>{H(c.Category)}</td><td>{H(c.Description)}</td><td class='money'>{c.Amount:N2}</td><td>{H(c.Notes)}</td></tr>"));
+    var rows = string.Join("", sales.Select(s => $"<tr data-search='{H($"{s.InvoiceNumber} {s.OrderId} {s.CustomerName}").ToLowerInvariant()}'><td class='invoice'>{H(s.InvoiceNumber)}</td><td>{H(s.OrderId)}</td><td><strong>{H(s.CustomerName)}</strong></td><td>{H(s.ItemDescription)}</td><td data-sort='{s.PaymentDate:O}'>{s.PaymentDate.LocalDateTime:dd MMM yyyy, HH:mm}</td><td><span class='status paid'>Paid</span></td><td class='money' data-sort='{s.Total}'>{s.Total:N2} AED</td><td class='money' data-sort='{s.Total}'>{s.Total:N2} AED</td><td><a class='row-action' href='/api/sales/{s.Id}/receipt' aria-label='Download invoice {H(s.InvoiceNumber)} PDF'>Download PDF</a></td></tr>"));
+    var costRows = string.Join("", costs.Select(c => $"<tr><td data-sort='{c.CostDate:yyyy-MM-dd}'>{c.CostDate:dd MMM yyyy}</td><td>{H(c.Category)}</td><td>{H(c.Description)}</td><td class='money' data-sort='{c.Amount}'>{c.Amount:N2}</td><td>{H(c.Notes)}</td></tr>"));
     var csrfToken = antiforgery.GetAndStoreTokens(context).RequestToken ?? "";
     return Results.Content(Dashboard(organization.Value.Name, context.User.Identity?.Name ?? "Administrator",
-        csrfToken, filter.From, filter.To, filter.Period, revenue, expense, sales.Count, rows, costRows), "text/html");
+        csrfToken, filter.From, filter.To, filter.Period, revenue, expense, sales.Count, rows, costRows,
+        BuildAnalytics(sales, costs)), "text/html");
 }).RequireAuthorization();
 
 app.Run();
@@ -307,6 +319,8 @@ static IResult? Validate<T>(T request)
 static (DateOnly? From, DateOnly? To, string Period) ResolveDateFilter(string? from, string? to, string? period)
 {
     var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTimeOffset.UtcNow, "Asia/Dubai").DateTime);
+    if (string.Equals(period, "today", StringComparison.OrdinalIgnoreCase))
+        return (today, today, "today");
     if (string.Equals(period, "week", StringComparison.OrdinalIgnoreCase))
     {
         var daysSinceMonday = ((int)today.DayOfWeek + 6) % 7;
@@ -342,17 +356,59 @@ static string LoginPage(string organization, string csrfToken, string? error = n
 """;
 
 static string Dashboard(string organization, string username, string csrfToken, DateOnly? from, DateOnly? to,
-    string period, decimal revenue, decimal costs, int count, string sales, string costRows) => $$$"""
+    string period, decimal revenue, decimal costs, int count, string sales, string costRows,
+    (string TimelineHtml, string BreakdownHtml) analytics) => $$$"""
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{{H(organization)}}} Sales Management</title><style>
-:root{--ink:#24191d;--muted:#796b70;--brand:#6c1830;--accent:#ef4b31;--line:#eadfe2;--bg:#f7f3f1}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px Arial,sans-serif}.top{padding:24px 5%;color:white;background:linear-gradient(120deg,var(--brand),var(--accent));display:flex;justify-content:space-between;align-items:center;gap:20px}.top h1{margin:0 0 5px;font-size:28px}.account{display:flex;align-items:center;gap:12px}.account button,.button{border:1px solid #ffffff99;border-radius:8px;padding:9px 13px;background:transparent;color:inherit;font:inherit;font-weight:700;cursor:pointer;text-decoration:none}.wrap{width:min(1180px,92%);margin:24px auto}.filters{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-bottom:18px;padding:16px;background:#fff;border:1px solid var(--line);border-radius:14px}.filters label{display:grid;gap:6px;color:var(--muted);font-size:12px;font-weight:700}.filters input{padding:9px;border:1px solid var(--line);border-radius:8px;font:inherit}.filters .button{background:#fff;color:var(--brand);border:1px solid var(--brand)}.filters .apply,.filters .active{background:var(--brand);color:#fff}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.card,.panel{background:white;border:1px solid var(--line);border-radius:14px;padding:20px}.label{color:var(--muted);text-transform:uppercase;font-size:11px;letter-spacing:1px}.value{font-size:28px;font-weight:700;margin-top:8px}.panel{margin-top:18px;overflow:auto}.panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}.panel h2{margin:0}.panel .button{background:var(--brand);color:white;border:0}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:left;padding:12px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-size:11px;text-transform:uppercase}.money{font-weight:700}.status{padding:5px 9px;border-radius:20px;background:#e7f6ed;color:#17683b}a{color:var(--brand);font-weight:700}@media(max-width:720px){.cards{grid-template-columns:1fr}.top{align-items:flex-start;flex-direction:column}}
-</style></head><body><header class="top"><div><h1>{{{H(organization)}}}</h1><div>Cloud sales and invoice management</div></div><div class="account"><a class="button" href="/live-bookings">Live Booking Management</a><span>{{{H(username)}}}</span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button type="submit">Sign out</button></form></div></header><main class="wrap">
-<form class="filters" method="get" action="/"><label>From<input type="date" name="from" value="{{{from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><label>To<input type="date" name="to" value="{{{to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><button class="button apply" type="submit">Apply dates</button><a class="button {{{(period == "week" ? "active" : "")}}}" href="/?period=week">This week</a><a class="button {{{(period == "month" ? "active" : "")}}}" href="/?period=month">This month</a><a class="button {{{(period == "all" ? "active" : "")}}}" href="/">All time</a></form>
-<section class="cards"><div class="card"><div class="label">Total collected</div><div class="value">{{{revenue:N2}}} AED</div></div><div class="card"><div class="label">Recorded costs</div><div class="value">{{{costs:N2}}} AED</div></div><div class="card"><div class="label">Net</div><div class="value">{{{revenue - costs:N2}}} AED</div><div>{{{count}}} sales</div></div></section>
-<section class="panel"><div class="panel-head"><h2>Sales</h2><a class="button" href="/sales/export.pdf{{{FilterQuery(from, to)}}}">Export filtered PDF</a></div><table><thead><tr><th>Invoice</th><th>Order ID</th><th>Customer</th><th>Item</th><th>Paid</th><th>Total</th><th>Email</th><th>Invoice PDF</th></tr></thead><tbody>{{{sales}}}</tbody></table></section>
-<section class="panel"><h2>Costs</h2><table><thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Amount (AED)</th><th>Notes</th></tr></thead><tbody>{{{costRows}}}</tbody></table></section>
-</main></body></html>
+<meta name="theme-color" content="#781832"><title>Sales &amp; Invoice Management | {{{H(organization)}}}</title>
+<link rel="stylesheet" href="/css/dashboard.css"></head><body>
+<header class="topbar"><a class="brand" href="/" aria-label="FBMA dashboard"><img src="/assets/fbma-logo.jpg" alt="FBMA"><span><strong>{{{H(organization)}}}</strong><small>Sales &amp; Invoice Management</small></span></a><button class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">☰</button><nav class="main-nav" aria-label="Primary navigation"><a class="active" href="/">Dashboard</a><a href="#sales">Sales &amp; Invoices</a><a href="#expenses">Expenses</a><a href="/live-bookings">Live Booking Management</a><a href="#analytics">Reports</a></nav><div class="account"><span class="avatar" aria-hidden="true">{{{H(username[..1].ToUpperInvariant())}}}</span><span><strong>{{{H(username)}}}</strong><small>Administrator</small></span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button class="signout" type="submit">Sign out</button></form></div></header>
+<main class="wrap"><div class="page-title"><div><p class="eyebrow">Financial overview</p><h1>Dashboard</h1><p>Monitor sales, expenses and invoice activity using verified transaction data.</p></div><div class="period-label">{{{PeriodLabel(period, from, to)}}}</div></div>
+<form class="filterbar" method="get" action="/" aria-label="Dashboard date filter"><div class="quick-dates"><a class="{{{(period == "today" ? "active" : "")}}}" href="/?period=today">Today</a><a class="{{{(period == "week" ? "active" : "")}}}" href="/?period=week">This Week</a><a class="{{{(period == "month" ? "active" : "")}}}" href="/?period=month">This Month</a><a class="{{{(period == "all" ? "active" : "")}}}" href="/">All Time</a></div><div class="custom-dates"><label><span>From</span><input type="date" name="from" value="{{{from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><span class="date-separator">–</span><label><span>To</span><input type="date" name="to" value="{{{to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><button class="button primary" type="submit">Apply Filter</button><a class="button secondary" href="/">Reset</a></div></form>
+<section class="kpis" aria-label="Financial summary"><article class="kpi"><div class="kpi-head"><span class="icon revenue">↗</span><span>Total Revenue</span></div><strong>{{{revenue:N2}}} <small>AED</small></strong><p>Total collected amount</p></article><article class="kpi"><div class="kpi-head"><span class="icon expense">↘</span><span>Total Expenses</span></div><strong>{{{costs:N2}}} <small>AED</small></strong><p>Recorded operating costs</p></article><article class="kpi"><div class="kpi-head"><span class="icon net">◆</span><span>Net Revenue</span></div><strong class="{{{(revenue - costs < 0 ? "negative" : "")}}}">{{{revenue - costs:N2}}} <small>AED</small></strong><p>Revenue minus expenses</p></article><article class="kpi"><div class="kpi-head"><span class="icon transactions">≡</span><span>Total Transactions</span></div><strong>{{{count:N0}}}</strong><p>Completed sales</p></article></section>
+<section id="analytics" class="analytics"><article class="panel chart-panel"><div class="panel-head"><div><p class="eyebrow">Financial analytics</p><h2>Revenue vs Expenses</h2></div><div class="legend"><span><i class="revenue-dot"></i>Revenue</span><span><i class="expense-dot"></i>Expenses</span></div></div>{{{analytics.TimelineHtml}}}</article><article class="panel breakdown"><div class="panel-head"><div><p class="eyebrow">Revenue mix</p><h2>Top activities</h2></div></div>{{{analytics.BreakdownHtml}}}</article></section>
+<section id="sales" class="panel table-panel"><div class="panel-head"><div><p class="eyebrow">Transactions</p><h2>Sales &amp; Invoices</h2><p>Completed payment records and issued invoices.</p></div><a class="button primary" href="/sales/export.pdf{{{FilterQuery(from, to)}}}">Export filtered PDF</a></div><div class="table-tools"><label class="search"><span aria-hidden="true">⌕</span><input id="sales-search" type="search" placeholder="Search customer, invoice or order ID" aria-label="Search sales"></label><select id="status-filter" aria-label="Payment status"><option value="paid">Paid</option></select></div><div class="table-scroll"><table id="sales-table"><thead><tr><th data-column="0">Invoice Number</th><th data-column="1">Order ID</th><th data-column="2">Customer Name</th><th data-column="3">Facility / Item</th><th data-column="4">Transaction Date</th><th>Payment Status</th><th data-column="6" data-type="number">Paid Amount</th><th data-column="7" data-type="number">Total Amount</th><th>Actions</th></tr></thead><tbody>{{{(string.IsNullOrEmpty(sales) ? "<tr class='server-empty'><td colspan='9'><div class='empty-state'><span>□</span><strong>No transactions found</strong><p>There are no completed sales for the selected period.</p></div></td></tr>" : sales)}}}</tbody></table></div><div class="table-footer"><span id="sales-count">{{{count}}} transactions</span><div class="pagination"><button id="prev-page" type="button">Previous</button><span id="page-label">Page 1</span><button id="next-page" type="button">Next</button></div></div></section>
+<section id="expenses" class="panel table-panel"><div class="panel-head"><div><p class="eyebrow">Operating costs</p><h2>Expenses</h2><p>Costs recorded for the selected reporting period.</p></div></div><div class="table-scroll"><table><thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Amount (AED)</th><th>Notes</th></tr></thead><tbody>{{{(string.IsNullOrEmpty(costRows) ? "<tr><td colspan='5'><div class='empty-state'><span>□</span><strong>No expenses found</strong><p>No costs were recorded for the selected period.</p></div></td></tr>" : costRows)}}}</tbody></table></div></section>
+</main><script src="/js/dashboard.js" defer></script></body></html>
 """;
+
+static string PeriodLabel(string period, DateOnly? from, DateOnly? to) => period switch
+{
+    "today" => "Today",
+    "week" => "This week",
+    "month" => "This month",
+    "custom" => $"{from?.ToString("dd MMM yyyy") ?? "Start"} – {to?.ToString("dd MMM yyyy") ?? "Today"}",
+    _ => "All time"
+};
+
+static (string TimelineHtml, string BreakdownHtml) BuildAnalytics(IReadOnlyList<Sale> sales, IReadOnlyList<Cost> costs)
+{
+    if (sales.Count == 0 && costs.Count == 0)
+        return ("<div class='empty-state compact'><strong>No financial data</strong><p>Analytics will appear when transactions or expenses exist for this period.</p></div>",
+            "<div class='empty-state compact'><strong>No revenue breakdown</strong><p>No completed sales are available for this period.</p></div>");
+
+    var dates = sales.Select(s => DateOnly.FromDateTime(s.PaymentDate.LocalDateTime.Date))
+        .Concat(costs.Select(c => c.CostDate)).Distinct().Order().ToArray();
+    var buckets = dates.TakeLast(14).ToArray();
+    var max = Math.Max(1m, buckets.Select(date =>
+        Math.Max(sales.Where(s => DateOnly.FromDateTime(s.PaymentDate.LocalDateTime.Date) == date).Sum(s => s.Total),
+            costs.Where(c => c.CostDate == date).Sum(c => c.Amount))).DefaultIfEmpty(1m).Max());
+    var chart = new StringBuilder("<div class='bar-chart' role='img' aria-label='Revenue and expense values by date'>");
+    foreach (var date in buckets)
+    {
+        var dayRevenue = sales.Where(s => DateOnly.FromDateTime(s.PaymentDate.LocalDateTime.Date) == date).Sum(s => s.Total);
+        var dayCosts = costs.Where(c => c.CostDate == date).Sum(c => c.Amount);
+        chart.Append(CultureInfo.InvariantCulture, $"<div class='bar-group' title='{date:dd MMM}: Revenue AED {dayRevenue:N2}; Expenses AED {dayCosts:N2}'><div class='bars'><i class='bar-revenue' style='height:{Math.Max(2m, dayRevenue / max * 100m):0.#}%'></i><i class='bar-expense' style='height:{Math.Max(2m, dayCosts / max * 100m):0.#}%'></i></div><span>{date:dd MMM}</span></div>");
+    }
+    chart.Append("</div>");
+
+    var groups = sales.GroupBy(s => s.ItemDescription).Select(g => new { Name = g.Key, Total = g.Sum(s => s.Total) })
+        .OrderByDescending(x => x.Total).Take(5).ToArray();
+    var top = groups.FirstOrDefault()?.Total ?? 1m;
+    var breakdown = groups.Length == 0
+        ? "<div class='empty-state compact'><strong>No revenue breakdown</strong><p>No completed sales are available for this period.</p></div>"
+        : "<div class='breakdown-list'>" + string.Join("", groups.Select(group => $"<div><p><span>{H(group.Name)}</span><strong>{group.Total:N2} AED</strong></p><i><b style='width:{group.Total / top * 100m:0.#}%'></b></i></div>")) + "</div>";
+    return (chart.ToString(), breakdown);
+}
 
 static string LiveBookingPage(string organization, string username, string csrfToken) => $$$"""
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
