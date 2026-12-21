@@ -61,7 +61,14 @@ builder.Services.AddRateLimiter(options => options.AddPolicy("login", context =>
         })));
 
 var app = builder.Build();
-await app.Services.GetRequiredService<SalesDatabase>().InitializeAsync();
+try
+{
+    await app.Services.GetRequiredService<SalesDatabase>().InitializeAsync();
+}
+catch (Exception exception) when (exception is Microsoft.Data.SqlClient.SqlException or TimeoutException or InvalidOperationException)
+{
+    app.Logger.LogError(exception, "Sales database initialization failed. The portal will remain available in degraded mode.");
+}
 
 app.Use(async (context, next) =>
 {
@@ -282,7 +289,25 @@ app.MapPost("/api/costs", async (HttpContext context, CostRequest request, Sales
     return Results.Ok(await database.CreateCostAsync(request));
 });
 
-app.MapGet("/", async (HttpContext context, string? from, string? to, string? period, string? search,
+app.MapGet("/", async (HttpContext context, SalesDatabase database, IAntiforgery antiforgery,
+    IOptions<OrganizationOptions> organization) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var csrfToken = antiforgery.GetAndStoreTokens(context).RequestToken ?? "";
+    try
+    {
+        var sales = await database.GetSalesAsync(1000);
+        return Results.Content(DashboardPage(organization.Value.Name,
+            context.User.Identity?.Name ?? "Administrator", csrfToken, sales), "text/html");
+    }
+    catch (Exception exception) when (IsDatabaseException(exception))
+    {
+        return DatabaseUnavailable(organization.Value.Name, context.User.Identity?.Name ?? "Administrator",
+            csrfToken, "/");
+    }
+}).RequireAuthorization();
+
+app.MapGet("/transactions", async (HttpContext context, string? from, string? to, string? period, string? search,
     string? paymentMethod, string? paymentStatus,
     SalesDatabase database, IAntiforgery antiforgery,
     IOptions<OrganizationOptions> organization) =>
@@ -297,19 +322,45 @@ app.MapGet("/", async (HttpContext context, string? from, string? to, string? pe
             .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
         var sales = ApplySaleFilters(allPeriodSales, search, paymentMethod, paymentStatus);
         var rows = BuildTransactionRows(sales);
-        return Results.Content(Dashboard(organization.Value.Name, context.User.Identity?.Name ?? "Administrator",
-            csrfToken, filter.From, filter.To, filter.Period, search, paymentMethod, paymentStatus,
-            sales, methods, rows, BuildTransactionAnalytics(sales)), "text/html");
+        return Results.Content(TransactionsPage(organization.Value.Name,
+            context.User.Identity?.Name ?? "Administrator", csrfToken, filter.From, filter.To, filter.Period,
+            search, paymentMethod, paymentStatus, sales, methods, rows), "text/html");
     }
-    catch (Exception exception) when (exception is Microsoft.Data.SqlClient.SqlException or TimeoutException or InvalidOperationException)
+    catch (Exception exception) when (IsDatabaseException(exception))
     {
-        return Results.Content(DashboardUnavailable(organization.Value.Name,
-            context.User.Identity?.Name ?? "Administrator", csrfToken), "text/html",
-            statusCode: StatusCodes.Status503ServiceUnavailable);
+        return DatabaseUnavailable(organization.Value.Name, context.User.Identity?.Name ?? "Administrator",
+            csrfToken, "/transactions");
+    }
+}).RequireAuthorization();
+
+app.MapGet("/reports", async (HttpContext context, string? from, string? to,
+    SalesDatabase database, IAntiforgery antiforgery, IOptions<OrganizationOptions> organization) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var filter = ResolveDateFilter(from, to, null);
+    var csrfToken = antiforgery.GetAndStoreTokens(context).RequestToken ?? "";
+    try
+    {
+        var sales = await database.GetSalesAsync(1000, filter.From, filter.To);
+        return Results.Content(ReportsPage(organization.Value.Name,
+            context.User.Identity?.Name ?? "Administrator", csrfToken, filter.From, filter.To, sales,
+            BuildReportRows(sales)), "text/html");
+    }
+    catch (Exception exception) when (IsDatabaseException(exception))
+    {
+        return DatabaseUnavailable(organization.Value.Name, context.User.Identity?.Name ?? "Administrator",
+            csrfToken, "/reports");
     }
 }).RequireAuthorization();
 
 app.Run();
+
+static bool IsDatabaseException(Exception exception) =>
+    exception is Microsoft.Data.SqlClient.SqlException or TimeoutException or InvalidOperationException;
+
+static IResult DatabaseUnavailable(string organization, string username, string csrfToken, string retryPath) =>
+    Results.Content(DashboardUnavailable(organization, username, csrfToken, retryPath), "text/html",
+        statusCode: StatusCodes.Status503ServiceUnavailable);
 
 static bool IsAuthorized(HttpContext context, SecurityOptions security)
 {
@@ -400,9 +451,19 @@ static DateTimeOffset ToDubaiTime(DateTimeOffset value) =>
 
 static string BuildTransactionRows(IReadOnlyList<Sale> sales) => string.Join("", sales.Select(s =>
     $"<tr><td data-sort='{s.PaymentDate:O}'>{ToDubaiTime(s.PaymentDate):dd MMM yyyy}<small>{ToDubaiTime(s.PaymentDate):hh:mm tt}</small></td>" +
-    $"<td class='invoice'>{H(s.InvoiceNumber)}</td><td>{H(s.OrderId)}</td><td><strong>{H(s.CustomerName)}</strong></td>" +
+    $"<td class='invoice'>{H(s.InvoiceNumber)}</td><td>{H(s.OrderId)}</td><td><strong>{H(s.CustomerName)}</strong></td><td>{H(s.CustomerEmail)}</td>" +
     $"<td>{H(s.ItemDescription)}</td><td>{H(s.PaymentMethod)}</td><td><span class='status paid'>Paid</span></td>" +
-    $"<td class='money' data-sort='{s.Total}'>{s.Total:N2}</td><td><button class='row-action details-button' type='button' data-transaction-id='{s.Id}'>View details</button></td></tr>"));
+    $"<td class='money' data-sort='{s.Total}'>{s.Total:N2}</td><td class='row-actions'><button class='row-action details-button' type='button' data-transaction-id='{s.Id}'>View Details</button><a class='row-action' href='/api/sales/{s.Id}/receipt'>Download Invoice</a></td></tr>"));
+
+static string BuildRecentRows(IReadOnlyList<Sale> sales) => string.Join("", sales.Take(10).Select(s =>
+    $"<tr><td>{ToDubaiTime(s.PaymentDate):dd MMM yyyy}<small>{ToDubaiTime(s.PaymentDate):hh:mm tt}</small></td>" +
+    $"<td class='invoice'>{H(s.InvoiceNumber)}</td><td>{H(s.OrderId)}</td><td><strong>{H(s.CustomerName)}</strong></td>" +
+    $"<td>{H(s.ItemDescription)}</td><td class='money'>{s.Total:N2}</td><td><a class='row-action' href='/transactions?search={Uri.EscapeDataString(s.InvoiceNumber)}'>View</a></td></tr>"));
+
+static string BuildReportRows(IReadOnlyList<Sale> sales) => string.Join("", sales.Select(s =>
+    $"<tr><td>{ToDubaiTime(s.PaymentDate):dd MMM yyyy}<small>{ToDubaiTime(s.PaymentDate):hh:mm tt}</small></td>" +
+    $"<td class='invoice'>{H(s.InvoiceNumber)}</td><td>{H(s.OrderId)}</td><td>{H(s.CustomerName)}</td>" +
+    $"<td>{H(s.ItemDescription)}</td><td>{H(s.PaymentMethod)}</td><td class='money'>{s.Total:N2}</td></tr>"));
 
 static string TransactionFilterQuery(DateOnly? from, DateOnly? to, string? search,
     string? paymentMethod, string? paymentStatus)
@@ -418,28 +479,51 @@ static string TransactionFilterQuery(DateOnly? from, DateOnly? to, string? searc
 
 static string LoginPage(string organization, string csrfToken, string? error = null) => $$$"""
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in | {{{H(organization)}}}</title><style>
-:root{--ink:#24191d;--muted:#796b70;--brand:#6c1830;--accent:#ef4b31;--line:#eadfe2;--bg:#f7f3f1}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:linear-gradient(135deg,var(--brand),var(--accent));color:var(--ink);font:14px Arial,sans-serif}.login{width:min(430px,92%);background:#fff;border-radius:18px;padding:32px;box-shadow:0 24px 70px #35081666}.login h1{margin:0 0 8px;font-size:24px}.login p{color:var(--muted);margin:0 0 24px}.field{display:grid;gap:7px;margin:16px 0}.field label{font-weight:700}.field input{width:100%;padding:13px;border:1px solid var(--line);border-radius:9px;font:inherit}.field input:focus{outline:2px solid #ef4b3155;border-color:var(--accent)}button{width:100%;margin-top:10px;padding:13px;border:0;border-radius:9px;background:var(--brand);color:#fff;font-weight:700;cursor:pointer}.error{padding:11px;border-radius:8px;background:#fde8e8;color:#9b1c1c;margin-bottom:16px}
-</style></head><body><main class="login"><h1>Sales Management</h1><p>{{{H(organization)}}}</p>{{{(error is null ? "" : $"<div class='error'>{H(error)}</div>")}}}<form method="post" action="/login"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><div class="field"><label for="username">User ID</label><input id="username" name="username" autocomplete="username" required autofocus></div><div class="field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div><button type="submit">Sign in</button></form></main></body></html>
+<meta name="theme-color" content="#f8f9fa"><title>Sign in | Sales &amp; Invoice Management</title><link rel="stylesheet" href="/css/login.css"></head>
+<body><div class="auth-layout"><main class="login-card" aria-labelledby="login-title"><header class="login-header"><img class="login-logo" src="/assets/fbma-logo.jpg" alt="Fatima Bint Mubarak Ladies Sports Academy"><h1 id="login-title">Sales &amp; Invoice Management</h1><p>Sign in to your account</p></header>
+{{{(error is null ? "" : $"<div class='form-alert' role='alert'><span aria-hidden='true'>!</span><p>{H(error)}</p></div>")}}}
+<form id="login-form" method="post" action="/login" novalidate><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><div class="field"><label for="username">User ID</label><input id="username" name="username" type="text" autocomplete="username" aria-describedby="username-error" required autofocus><p class="field-error" id="username-error" aria-live="polite"></p></div><div class="field"><label for="password">Password</label><div class="password-control"><input id="password" name="password" type="password" autocomplete="current-password" aria-describedby="password-error" required><button id="password-toggle" class="password-toggle" type="button" aria-label="Show password" aria-pressed="false"><svg class="eye-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></svg><svg class="eye-closed" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 18M10.6 6.2A10.4 10.4 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-2.3 3M6.1 6.1C3.7 7.8 2.5 12 2.5 12s3.5 6 9.5 6c1.4 0 2.7-.3 3.8-.8M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg></button></div><p class="field-error" id="password-error" aria-live="polite"></p></div><button id="submit-button" class="submit-button" type="submit"><span class="button-label">Sign In</span><span class="button-loading" aria-hidden="true"><span class="spinner"></span>Signing in…</span></button></form></main><footer class="auth-footer"><p>Authorized personnel only.</p><p>© {{{DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(4)).Year}}} Fatima Bint Mubarak Ladies Sports Academy. All rights reserved.</p></footer></div><script src="/js/login.js" defer></script></body></html>
 """;
 
-static string Dashboard(string organization, string username, string csrfToken, DateOnly? from, DateOnly? to,
+static string DashboardPage(string organization, string username, string csrfToken,
+    IReadOnlyList<Sale> transactions) => $$$"""
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#781832"><title>Dashboard | {{{H(organization)}}}</title><link rel="stylesheet" href="/css/dashboard.css"></head><body>
+{{{PortalHeader(organization, username, csrfToken, "dashboard")}}}
+<main class="wrap"><div class="page-title"><div><h1>Dashboard</h1><p>Overview of verified customer payments and invoices.</p></div></div>
+<section class="kpis dashboard-kpis" aria-label="Transaction summary"><article class="kpi"><div class="kpi-head"><span class="icon collected">↗</span><span>Total Collected</span></div><strong>{{{transactions.Sum(s => s.Total):N2}}} <small>AED</small></strong></article><article class="kpi"><div class="kpi-head"><span class="icon transactions">≡</span><span>Total Transactions</span></div><strong>{{{transactions.Count:N0}}}</strong></article><article class="kpi"><div class="kpi-head"><span class="icon invoices">▤</span><span>Total Invoices</span></div><strong>{{{transactions.Select(s => s.InvoiceNumber).Distinct().Count():N0}}}</strong></article></section>
+<section class="panel table-panel"><div class="panel-head"><div><h2>Recent Transactions</h2></div><a class="button secondary" href="/transactions">View all transactions</a></div><div class="table-scroll"><table class="recent-table"><thead><tr><th>Date &amp; Time</th><th>Invoice</th><th>Order ID</th><th>Customer</th><th>Item / Activity</th><th>Total (AED)</th><th>Actions</th></tr></thead><tbody>{{{(transactions.Count == 0 ? "<tr class='server-empty'><td colspan='7'><div class='empty-state'><strong>No transactions recorded</strong><p>The database connection succeeded, but no transaction records were found.</p></div></td></tr>" : BuildRecentRows(transactions))}}}</tbody></table></div></section>
+</main><script src="/js/dashboard.js" defer></script></body></html>
+""";
+
+static string ReportsPage(string organization, string username, string csrfToken, DateOnly? from, DateOnly? to,
+    IReadOnlyList<Sale> transactions, string rows) => $$$"""
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#781832"><title>Reports | {{{H(organization)}}}</title><link rel="stylesheet" href="/css/dashboard.css"></head><body>
+{{{PortalHeader(organization, username, csrfToken, "reports")}}}
+<main class="wrap"><div class="page-title"><div><h1>Reports</h1><p>Date-wise transaction reporting and exports.</p></div></div>
+<form class="report-filters panel" method="get" action="/reports"><label><span>From date</span><input type="date" name="from" value="{{{from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><label><span>To date</span><input type="date" name="to" value="{{{to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><button class="button primary" type="submit">Apply dates</button><a class="button secondary" href="/reports">Reset</a><a class="button secondary export-action" href="/sales/export.pdf{{{TransactionFilterQuery(from, to, null, null, null)}}}">Export PDF</a></form>
+<section class="report-summary" aria-label="Report summary"><div><span>Total Collected</span><strong>{{{transactions.Sum(s => s.Total):N2}}} <small>AED</small></strong></div><div><span>Total Transactions</span><strong>{{{transactions.Count:N0}}}</strong></div></section>
+<section class="panel table-panel"><div class="panel-head"><div><h2>Filtered Transaction Records</h2></div></div><div class="table-scroll"><table class="report-table"><thead><tr><th>Date &amp; Time</th><th>Invoice</th><th>Order ID</th><th>Customer</th><th>Item / Activity</th><th>Payment Method</th><th>Total (AED)</th></tr></thead><tbody>{{{(string.IsNullOrEmpty(rows) ? "<tr class='server-empty'><td colspan='7'><div class='empty-state'><strong>No transactions found</strong><p>The database connection succeeded, but no records match this date range.</p></div></td></tr>" : rows)}}}</tbody></table></div></section>
+</main><script src="/js/dashboard.js" defer></script></body></html>
+""";
+
+static string PortalHeader(string organization, string username, string csrfToken, string active) => $$$"""
+<header class="topbar"><a class="brand" href="/" aria-label="FBMA dashboard"><img src="/assets/fbma-logo.jpg" alt="FBMA"><span><strong>{{{H(organization)}}}</strong><small>Sales &amp; Invoice Management</small></span></a><button class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">☰</button><nav class="main-nav" aria-label="Primary navigation"><a class="{{{(active == "dashboard" ? "active" : "")}}}" href="/">Dashboard</a><a class="{{{(active == "transactions" ? "active" : "")}}}" href="/transactions">Transactions</a><a class="{{{(active == "bookings" ? "active" : "")}}}" href="/live-bookings">Live Booking Management</a><a class="{{{(active == "reports" ? "active" : "")}}}" href="/reports">Reports</a></nav><div class="account"><span class="avatar" aria-hidden="true">{{{H(username[..1].ToUpperInvariant())}}}</span><span><strong>{{{H(username)}}}</strong><small>Administrator</small></span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button class="signout" type="submit">Sign out</button></form></div></header>
+""";
+
+static string TransactionsPage(string organization, string username, string csrfToken, DateOnly? from, DateOnly? to,
     string period, string? search, string? paymentMethod, string? paymentStatus, IReadOnlyList<Sale> transactions,
-    IReadOnlyList<string> methods, string rows,
-    (string TimelineHtml, string MethodsHtml, string ActivitiesHtml) analytics) => $$$"""
+    IReadOnlyList<string> methods, string rows) => $$$"""
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#781832"><title>Sales &amp; Invoice Management | {{{H(organization)}}}</title>
 <link rel="stylesheet" href="/css/dashboard.css"></head><body>
-<header class="topbar"><a class="brand" href="/" aria-label="FBMA dashboard"><img src="/assets/fbma-logo.jpg" alt="FBMA"><span><strong>{{{H(organization)}}}</strong><small>Sales &amp; Invoice Management</small></span></a><button class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">☰</button><nav class="main-nav" aria-label="Primary navigation"><a class="active" href="/">Dashboard</a><a href="#transactions">Transactions</a><a href="/live-bookings">Live Booking Management</a><a href="#reports">Reports</a></nav><div class="account"><span class="avatar" aria-hidden="true">{{{H(username[..1].ToUpperInvariant())}}}</span><span><strong>{{{H(username)}}}</strong><small>Administrator</small></span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button class="signout" type="submit">Sign out</button></form></div></header>
-<main class="wrap"><div class="page-title"><div><h1>Transaction Dashboard</h1><p>Monitor customer payments, booking-linked transactions and generated invoices.</p></div><div class="period-label">{{{PeriodLabel(period, from, to)}}}</div></div>
-<section class="kpis" aria-label="Transaction summary"><article class="kpi"><div class="kpi-head"><span class="icon collected">↗</span><span>Total Collected</span></div><strong>{{{transactions.Sum(s => s.Total):N2}}} <small>AED</small></strong><p>Successfully collected payments</p></article><article class="kpi"><div class="kpi-head"><span class="icon transactions">≡</span><span>Total Transactions</span></div><strong>{{{transactions.Count:N0}}}</strong><p>Successful payment records</p></article><article class="kpi"><div class="kpi-head"><span class="icon bookings">◇</span><span>Total Bookings</span></div><strong>{{{transactions.Count(s => s.BookingDate is not null):N0}}}</strong><p>Booking-linked transactions</p></article><article class="kpi"><div class="kpi-head"><span class="icon invoices">▤</span><span>Total Invoices</span></div><strong>{{{transactions.Select(s => s.InvoiceNumber).Distinct().Count():N0}}}</strong><p>Generated invoice records</p></article></section>
-<section id="transactions" class="panel table-panel primary-section"><div class="panel-head"><div><h2>Transactions</h2><p>Successful customer payments and their generated invoices.</p></div><a class="button primary" href="/sales/export.pdf{{{TransactionFilterQuery(from, to, search, paymentMethod, paymentStatus)}}}">Export filtered PDF</a></div><form class="transaction-filters" method="get" action="/"><label class="search"><span>Search</span><input name="search" type="search" value="{{{H(search)}}}" placeholder="Customer, order ID or invoice number"></label><label><span>From date</span><input type="date" name="from" value="{{{from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><label><span>To date</span><input type="date" name="to" value="{{{to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><label><span>Payment method</span><select name="paymentMethod"><option value="">All methods</option>{{{string.Join("", methods.Select(method => $"<option value='{H(method)}' {(string.Equals(method, paymentMethod, StringComparison.OrdinalIgnoreCase) ? "selected" : "")}>{H(method)}</option>"))}}}</select></label><label><span>Payment status</span><select name="paymentStatus"><option value="">All statuses</option><option value="paid" {{{(string.Equals(paymentStatus, "paid", StringComparison.OrdinalIgnoreCase) ? "selected" : "")}}}>Paid</option></select></label><div class="filter-actions"><button class="button primary" type="submit">Apply filters</button><a class="button secondary" href="/">Reset</a></div></form><div class="quick-dates"><span>Quick range:</span><a class="{{{(period == "today" ? "active" : "")}}}" href="/?period=today">Today</a><a class="{{{(period == "week" ? "active" : "")}}}" href="/?period=week">This week</a><a class="{{{(period == "month" ? "active" : "")}}}" href="/?period=month">This month</a><a class="{{{(period == "all" ? "active" : "")}}}" href="/">All time</a></div><div class="table-scroll"><table id="sales-table"><thead><tr><th data-column="0">Transaction Date &amp; Time</th><th data-column="1">Invoice Number</th><th data-column="2">Order ID</th><th data-column="3">Customer Name</th><th data-column="4">Facility / Activity</th><th data-column="5">Payment Method</th><th>Payment Status</th><th data-column="7" data-type="number">Total Amount (AED)</th><th>Actions</th></tr></thead><tbody>{{{(string.IsNullOrEmpty(rows) ? "<tr class='server-empty'><td colspan='9'><div class='empty-state'><span>□</span><strong>No transactions found</strong><p>No successful transactions match the selected filters.</p></div></td></tr>" : rows)}}}</tbody></table></div><div class="table-footer"><span id="sales-count">{{{transactions.Count}}} transactions</span><div class="pagination"><button id="prev-page" type="button">Previous</button><span id="page-label">Page 1</span><button id="next-page" type="button">Next</button></div></div></section>
-<section id="reports" class="analytics transaction-analytics"><article class="panel chart-panel wide"><div class="panel-head"><div><h2>Transaction Overview</h2><p>Collected payment trend for the selected period.</p></div></div>{{{analytics.TimelineHtml}}}</article><article class="panel breakdown"><div class="panel-head"><div><h2>Payment Methods</h2><p>Collected amounts by recorded method.</p></div></div>{{{analytics.MethodsHtml}}}</article><article class="panel breakdown"><div class="panel-head"><div><h2>Activity Breakdown</h2><p>Transactions and amounts by activity.</p></div></div>{{{analytics.ActivitiesHtml}}}</article></section>
+{{{PortalHeader(organization, username, csrfToken, "transactions")}}}
+<main class="wrap"><div class="page-title"><div><h1>Transactions</h1><p>Search and manage verified customer payments and generated invoices.</p></div><div class="period-label">{{{PeriodLabel(period, from, to)}}}</div></div>
+<section class="panel table-panel primary-section"><div class="panel-head"><div><h2>Transaction Records</h2></div><a class="button primary" href="/sales/export.pdf{{{TransactionFilterQuery(from, to, search, paymentMethod, paymentStatus)}}}">Export filtered PDF</a></div><form class="transaction-filters" method="get" action="/transactions"><label class="search"><span>Search</span><input name="search" type="search" value="{{{H(search)}}}" placeholder="Customer, order ID or invoice number"></label><label><span>From date</span><input type="date" name="from" value="{{{from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><label><span>To date</span><input type="date" name="to" value="{{{to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? ""}}}"></label><label><span>Payment method</span><select name="paymentMethod"><option value="">All methods</option>{{{string.Join("", methods.Select(method => $"<option value='{H(method)}' {(string.Equals(method, paymentMethod, StringComparison.OrdinalIgnoreCase) ? "selected" : "")}>{H(method)}</option>"))}}}</select></label><label><span>Payment status</span><select name="paymentStatus"><option value="">All statuses</option><option value="paid" {{{(string.Equals(paymentStatus, "paid", StringComparison.OrdinalIgnoreCase) ? "selected" : "")}}}>Paid</option></select></label><div class="filter-actions"><button class="button primary" type="submit">Apply filters</button><a class="button secondary" href="/transactions">Reset</a></div></form><div class="quick-dates"><span>Quick range:</span><a class="{{{(period == "today" ? "active" : "")}}}" href="/transactions?period=today">Today</a><a class="{{{(period == "week" ? "active" : "")}}}" href="/transactions?period=week">This week</a><a class="{{{(period == "month" ? "active" : "")}}}" href="/transactions?period=month">This month</a><a class="{{{(period == "all" ? "active" : "")}}}" href="/transactions">All time</a></div><div class="table-scroll"><table id="sales-table"><thead><tr><th data-column="0">Transaction Date &amp; Time</th><th data-column="1">Invoice Number</th><th data-column="2">Order ID</th><th data-column="3">Customer Name</th><th>Customer Email</th><th data-column="5">Item / Activity</th><th data-column="6">Payment Method</th><th>Payment Status</th><th data-column="8" data-type="number">Total Amount (AED)</th><th>Actions</th></tr></thead><tbody>{{{(string.IsNullOrEmpty(rows) ? "<tr class='server-empty'><td colspan='10'><div class='empty-state'><strong>No transactions found</strong><p>The database connection succeeded, but no records match the selected filters.</p></div></td></tr>" : rows)}}}</tbody></table></div><div class="table-footer"><span id="sales-count">{{{transactions.Count}}} transactions</span><div class="pagination"><button id="prev-page" type="button">Previous</button><span id="page-label">Page 1</span><button id="next-page" type="button">Next</button></div></div></section>
 </main><div id="details-backdrop" class="drawer-backdrop" hidden></div><aside id="transaction-drawer" class="transaction-drawer" aria-hidden="true" aria-labelledby="drawer-title"><div class="drawer-head"><div><small>Transaction details</small><h2 id="drawer-title">Payment record</h2></div><button id="close-drawer" type="button" aria-label="Close transaction details">×</button></div><div id="drawer-content" class="drawer-content"><div class="drawer-loading">Loading transaction…</div></div></aside><script src="/js/dashboard.js" defer></script></body></html>
 """;
 
-static string DashboardUnavailable(string organization, string username, string csrfToken) => $$$"""
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dashboard unavailable | {{{H(organization)}}}</title><link rel="stylesheet" href="/css/dashboard.css"></head><body><header class="topbar"><a class="brand" href="/"><img src="/assets/fbma-logo.jpg" alt="FBMA"><span><strong>{{{H(organization)}}}</strong><small>Sales &amp; Invoice Management</small></span></a><div class="account"><span class="avatar">{{{H(username[..1].ToUpperInvariant())}}}</span><span><strong>{{{H(username)}}}</strong><small>Administrator</small></span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button class="signout" type="submit">Sign out</button></form></div></header><main class="unavailable"><div class="error-icon">!</div><h1>Transaction data is unavailable</h1><p>The dashboard could not connect to the transaction database. No zero values have been substituted. Please try again.</p><a class="button primary" href="/">Retry</a></main></body></html>
+static string DashboardUnavailable(string organization, string username, string csrfToken, string retryPath) => $$$"""
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dashboard unavailable | {{{H(organization)}}}</title><link rel="stylesheet" href="/css/dashboard.css"></head><body><header class="topbar"><a class="brand" href="/"><img src="/assets/fbma-logo.jpg" alt="FBMA"><span><strong>{{{H(organization)}}}</strong><small>Sales &amp; Invoice Management</small></span></a><div class="account"><span class="avatar">{{{H(username[..1].ToUpperInvariant())}}}</span><span><strong>{{{H(username)}}}</strong><small>Administrator</small></span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button class="signout" type="submit">Sign out</button></form></div></header><main class="unavailable"><div class="error-icon">!</div><h1>Transaction data is unavailable</h1><p>The portal could not connect to the transaction database. No zero values have been substituted. Please try again.</p><a class="button primary" href="{{{H(retryPath)}}}">Retry</a></main></body></html>
 """;
 
 static string PeriodLabel(string period, DateOnly? from, DateOnly? to) => period switch
@@ -450,33 +534,6 @@ static string PeriodLabel(string period, DateOnly? from, DateOnly? to) => period
     "custom" => $"{from?.ToString("dd MMM yyyy") ?? "Start"} – {to?.ToString("dd MMM yyyy") ?? "Today"}",
     _ => "All time"
 };
-
-static (string TimelineHtml, string MethodsHtml, string ActivitiesHtml) BuildTransactionAnalytics(IReadOnlyList<Sale> sales)
-{
-    const string empty = "<div class='empty-state compact'><strong>No transaction data</strong><p>Analytics will appear when successful transactions match the selected filters.</p></div>";
-    if (sales.Count == 0) return (empty, empty, empty);
-    var dates = sales.Select(s => DateOnly.FromDateTime(ToDubaiTime(s.PaymentDate).Date)).Distinct().Order().ToArray();
-    var buckets = dates.TakeLast(14).ToArray();
-    var max = Math.Max(1m, buckets.Select(date => sales.Where(s => DateOnly.FromDateTime(ToDubaiTime(s.PaymentDate).Date) == date).Sum(s => s.Total)).Max());
-    var chart = new StringBuilder("<div class='bar-chart' role='img' aria-label='Collected payment totals by transaction date'>");
-    foreach (var date in buckets)
-    {
-        var collected = sales.Where(s => DateOnly.FromDateTime(ToDubaiTime(s.PaymentDate).Date) == date).Sum(s => s.Total);
-        chart.Append(CultureInfo.InvariantCulture, $"<div class='bar-group' title='{date:dd MMM}: AED {collected:N2}'><div class='bars'><i class='bar-collected' style='height:{Math.Max(2m, collected / max * 100m):0.#}%'></i></div><span>{date:dd MMM}</span></div>");
-    }
-    chart.Append("</div>");
-    static string Breakdown(IEnumerable<Sale> source, Func<Sale, string> keySelector, bool includeCount)
-    {
-        var groups = source.GroupBy(keySelector, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new { Name = g.Key, Total = g.Sum(s => s.Total), Count = g.Count() })
-            .OrderByDescending(x => x.Total).Take(6).ToArray();
-        var top = groups.First().Total;
-        return "<div class='breakdown-list'>" + string.Join("", groups.Select(group => $"<div><p><span>{H(group.Name)}</span><strong>{(includeCount ? $"{group.Count} · " : "")}{group.Total:N2} AED</strong></p><i><b style='width:{group.Total / top * 100m:0.#}%'></b></i></div>")) + "</div>";
-    }
-    var methodBreakdown = Breakdown(sales, s => s.PaymentMethod, false);
-    var activityBreakdown = Breakdown(sales, s => s.ItemDescription, true);
-    return (chart.ToString(), methodBreakdown, activityBreakdown);
-}
 
 static string LiveBookingPage(string organization, string username, string csrfToken) => $$$"""
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -496,7 +553,7 @@ a{color:inherit;text-decoration:none}.top{min-height:72px;padding:12px clamp(16p
 @media(max-width:1050px){.filters{grid-template-columns:repeat(3,minmax(0,1fr))}.cards{gap:10px}}
 @media(max-width:700px){.top{align-items:flex-start;flex-direction:column;padding:14px 4%}.account{width:100%;justify-content:space-between}.wrap{width:92%;margin:18px auto}.cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.card{min-height:88px;padding:13px}.card-value{font-size:23px}.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.filter-search{grid-column:span 2}.panel-head{align-items:flex-start;padding:14px}.filter-area{padding:0 14px 14px}.quick-row{align-items:flex-start;flex-direction:column}.table-scroll{max-height:62vh}table{min-width:940px}.table-footer{align-items:flex-start;flex-direction:column}.pagination{width:100%;justify-content:space-between}}
 @media(max-width:420px){.account{gap:6px;font-size:12px}.account .button, .account button{padding:7px 9px}.cards{gap:7px}.filters{grid-template-columns:1fr}.filter-search{grid-column:auto}.actions .button,.actions button{padding-inline:9px}}
-</style></head><body><header class="top"><div><h1>Live Booking Management</h1><div class="subtitle">{{{H(organization)}}}</div></div><div class="account"><a class="button" href="/">Sales Management</a><span>{{{H(username)}}}</span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button type="submit">Sign Out</button></form></div></header><main class="wrap">
+</style></head><body><header class="top"><div><h1>Live Booking Management</h1><div class="subtitle">{{{H(organization)}}}</div></div><div class="account"><a class="button" href="/">Dashboard</a><a class="button" href="/transactions">Transactions</a><a class="button primary" href="/live-bookings" aria-current="page">Live Booking Management</a><a class="button" href="/reports">Reports</a><span>{{{H(username)}}}</span><form method="post" action="/logout"><input type="hidden" name="__RequestVerificationToken" value="{{{H(csrfToken)}}}"><button type="submit">Sign Out</button></form></div></header><main class="wrap">
 <div class="live-meta"><span id="live-indicator" class="live-pill pending">Connecting</span><span id="updated">Waiting for first synchronization…</span></div><div id="connection-warning" class="error-banner" role="status"></div>
 <section class="cards" aria-label="Booking summary"><article class="card"><div class="card-label">Total Bookings</div><div class="card-value" id="total-count"><span class="skeleton"></span></div><div class="card-note">All active confirmed bookings</div></article><article class="card"><div class="card-label">Today's Bookings</div><div class="card-value" id="today-count"><span class="skeleton"></span></div><div class="card-note">Booking date in Asia/Dubai</div></article><article class="card"><div class="card-label">Paid Facility Bookings</div><div class="card-value" id="paid-count"><span class="skeleton"></span></div><div class="card-note">Classified as Paid Facility</div></article><article class="card"><div class="card-label">Community Hub Bookings</div><div class="card-value" id="community-count"><span class="skeleton"></span></div><div class="card-note">Classified as Community Hub free</div></article></section>
 <section class="panel"><div class="panel-head"><h2>Booking Records</h2><div class="actions"><button id="refresh" type="button" aria-label="Refresh bookings">Refresh</button><a id="export" class="button primary" href="/live-bookings/export.xlsx" aria-label="Export all filtered bookings to Excel">↓ Export Excel</a></div></div>
