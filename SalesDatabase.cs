@@ -40,6 +40,10 @@ public sealed class SalesDatabase(IConfiguration configuration)
                 CREATE INDEX IX_Sales_PaymentDate ON dbo.Sales(PaymentDate DESC);
             END;
 
+            IF COL_LENGTH(N'dbo.Sales', N'AccountsInvoiceSent') IS NULL
+                ALTER TABLE dbo.Sales ADD AccountsInvoiceSent BIT NOT NULL
+                    CONSTRAINT DF_Sales_AccountsInvoiceSent DEFAULT (0);
+
             IF OBJECT_ID(N'dbo.Costs', N'U') IS NULL
             BEGIN
                 CREATE TABLE dbo.Costs (
@@ -62,8 +66,12 @@ public sealed class SalesDatabase(IConfiguration configuration)
                 );
             END;
 
-            IF NOT EXISTS (SELECT 1 FROM dbo.NumberSequences WHERE Name = N'Invoice')
-                INSERT INTO dbo.NumberSequences(Name, CurrentValue) VALUES (N'Invoice', 0);
+            INSERT INTO dbo.NumberSequences(Name, CurrentValue)
+            SELECT names.Name, 0
+            FROM (VALUES (N'Invoice'), (N'FBMAPAD'), (N'FBMAHAL'), (N'FBMAMUL')) AS names(Name)
+            WHERE NOT EXISTS (
+                SELECT 1 FROM dbo.NumberSequences WITH (UPDLOCK, HOLDLOCK) WHERE Name = names.Name
+            );
             """;
         await command.ExecuteNonQueryAsync();
     }
@@ -103,10 +111,13 @@ public sealed class SalesDatabase(IConfiguration configuration)
             UPDATE dbo.NumberSequences WITH (UPDLOCK, HOLDLOCK)
             SET CurrentValue = CurrentValue + 1
             OUTPUT inserted.CurrentValue
-            WHERE Name = N'Invoice';
+            WHERE Name = @sequenceName;
             """;
+        var prefix = string.IsNullOrEmpty(request.InvoicePrefix) ? null : request.InvoicePrefix;
+        Add(sequenceCommand, "@sequenceName", SqlDbType.NVarChar, prefix ?? "Invoice", 50);
         var sequence = Convert.ToInt64(await sequenceCommand.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
-        var invoiceNumber = sequence.ToString("D2", CultureInfo.InvariantCulture);
+        var invoiceNumber = request.BowlingInvoiceNumber ??
+            (prefix + sequence.ToString(prefix is null ? "D2" : "D4", CultureInfo.InvariantCulture));
         var subtotal = decimal.Round(request.UnitPrice * request.Quantity, 2, MidpointRounding.AwayFromZero);
         var vat = decimal.Round(subtotal * vatPercent / 100m, 2, MidpointRounding.AwayFromZero);
         var now = DateTimeOffset.UtcNow;
@@ -231,6 +242,35 @@ public sealed class SalesDatabase(IConfiguration configuration)
         await command.ExecuteNonQueryAsync();
     }
 
+    public async Task<Sale> DeliverInvoiceAsync(long saleId, Func<Sale, Task<Sale>> deliver)
+    {
+        await using var connection = await OpenAsync();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            DECLARE @result INT;
+            EXEC @result = sys.sp_getapplock @Resource = @resource, @LockMode = N'Exclusive',
+                @LockOwner = N'Transaction', @LockTimeout = 5000;
+            SELECT @result;
+            """;
+        Add(command, "@resource", SqlDbType.NVarChar, $"SalesInvoiceDelivery:{saleId}", 255);
+        var acquired = Convert.ToInt32(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture) >= 0;
+        var sale = await GetSaleAsync(saleId) ?? throw new InvalidOperationException("Sale could not be loaded.");
+        if (acquired) sale = await deliver(sale);
+        await transaction.CommitAsync();
+        return sale;
+    }
+
+    public async Task MarkAccountsInvoiceSentAsync(long saleId)
+    {
+        await using var connection = await OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE dbo.Sales SET AccountsInvoiceSent = 1 WHERE Id = @id";
+        Add(command, "@id", SqlDbType.BigInt, saleId);
+        await command.ExecuteNonQueryAsync();
+    }
+
     private async Task<SqlConnection> OpenAsync()
     {
         var connection = new SqlConnection(_connectionString);
@@ -258,7 +298,8 @@ public sealed class SalesDatabase(IConfiguration configuration)
         reader.GetString(reader.GetOrdinal("Currency")), reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("PaymentDate")),
         reader.GetString(reader.GetOrdinal("PaymentMethod")), NullableString(reader, "PaymentReference"),
         NullableDate(reader, "BookingDate"), reader.GetString(reader.GetOrdinal("EmailStatus")),
-        reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("CreatedAt")));
+        reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("CreatedAt")),
+        reader.GetBoolean(reader.GetOrdinal("AccountsInvoiceSent")));
 
     private static void Add(SqlCommand command, string name, SqlDbType type, object value, int? size = null)
     {

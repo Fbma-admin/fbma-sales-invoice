@@ -12,7 +12,8 @@ public sealed class ReceiptEmailService(
     private readonly SmtpOptions _smtp = smtpOptions.Value;
     private readonly OrganizationOptions _organization = organizationOptions.Value;
 
-    public async Task<bool> SendAsync(Sale sale, byte[] pdf)
+    public async Task<bool> SendAsync(Sale sale, byte[] pdf, bool copyInternal = true,
+        IReadOnlyList<string>? accountsRecipients = null)
     {
         if (string.IsNullOrWhiteSpace(_smtp.Host) || string.IsNullOrWhiteSpace(_smtp.SenderEmail))
         {
@@ -29,8 +30,13 @@ public sealed class ReceiptEmailService(
                 Body = $"Hello {WebUtility.HtmlEncode(sale.CustomerName)},<br><br>Your payment was successful. Your invoice is attached.<br><br>Order ID: <strong>{WebUtility.HtmlEncode(sale.OrderId)}</strong><br>Total paid: <strong>{sale.Total:N2} {WebUtility.HtmlEncode(sale.Currency)}</strong><br><br>Thank you.",
                 IsBodyHtml = true
             };
-            message.To.Add(sale.CustomerEmail);
-            foreach (var internalEmail in _organization.InternalEmails
+            if (accountsRecipients is null)
+                message.To.Add(sale.CustomerEmail);
+            else
+                foreach (var recipient in accountsRecipients)
+                    message.To.Add(recipient);
+
+            foreach (var internalEmail in (copyInternal ? _organization.InternalEmails : [])
                          .Where(address => !string.IsNullOrWhiteSpace(address))
                          .Select(address => address.Trim())
                          .Distinct(StringComparer.OrdinalIgnoreCase))

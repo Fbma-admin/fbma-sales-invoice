@@ -8,7 +8,7 @@ public sealed class ReceiptPdfService(IOptions<OrganizationOptions> organization
 {
     private readonly OrganizationOptions _organization = organizationOptions.Value;
 
-    public byte[] Create(Sale sale)
+    public byte[] Create(Sale sale, string? accountsAuthorizationCode = null)
     {
         var content = new StringBuilder();
         content.AppendLine("1 g 0 0 595 842 re f 0 g");
@@ -40,6 +40,9 @@ public sealed class ReceiptPdfService(IOptions<OrganizationOptions> organization
         Text(330, 632, 9, "Status: Paid");
         Text(330, 616, 9, $"Method: {sale.PaymentMethod}");
         if (!string.IsNullOrWhiteSpace(sale.PaymentReference)) Text(330, 600, 9, $"Reference: {sale.PaymentReference}");
+
+        if (accountsAuthorizationCode is not null)
+            Text(330, 584, 9, $"Authorization code: {accountsAuthorizationCode}", true);
 
         content.AppendLine("0.96 g 48 534 499 36 re f 0 g");
         Text(56, 548, 9, "Description", true);
@@ -93,8 +96,8 @@ public sealed class ReceiptPdfService(IOptions<OrganizationOptions> organization
             Text(42, 758, 8, range);
             Line(42, 748, 553, 748);
             Text(42, 730, 8, "Invoice", true);
-            Text(92, 730, 8, "Order", true);
-            Text(188, 730, 8, "Customer", true);
+            Text(132, 730, 8, "Order", true);
+            Text(212, 730, 8, "Customer", true);
             Text(340, 730, 8, "Paid", true);
             Text(415, 730, 8, "Total", true);
             Text(482, 730, 8, "Email", true);
@@ -104,9 +107,9 @@ public sealed class ReceiptPdfService(IOptions<OrganizationOptions> organization
             var y = 702d;
             foreach (var sale in pageSales)
             {
-                Text(42, y, 7.5, Limit(sale.InvoiceNumber, 8));
-                Text(92, y, 7.5, Limit(sale.OrderId, 17));
-                Text(188, y, 7.5, Limit(sale.CustomerName, 27));
+                Text(42, y, 7.5, Limit(sale.InvoiceNumber, 20));
+                Text(132, y, 7.5, Limit(sale.OrderId, 17));
+                Text(212, y, 7.5, Limit(sale.CustomerName, 24));
                 Text(340, y, 7.5, sale.PaymentDate.LocalDateTime.ToString("dd MMM yyyy"));
                 Text(415, y, 7.5, $"{Money(sale.Total)} {sale.Currency}");
                 Text(482, y, 7.5, Limit(sale.EmailStatus, 12));

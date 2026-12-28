@@ -28,7 +28,11 @@ Organization__Name
 Organization__VatPercent
 Organization__InternalEmails__0
 Organization__InternalEmails__1
+FACILITY_BOOKING_ACCOUNTS_EMAILS
 ```
+
+Set `FACILITY_BOOKING_ACCOUNTS_EMAILS` to the comma-separated accounts recipients for paid facility invoice copies. Configure it on Sales Management. The horse registration service has its own recipient setting.
+
 
 The existing `Security__ApiKey` must match the CMS `Commerce__SalesManagementApiKey`. The sales portal uses it only for trusted server-to-server requests; it is never sent to the browser.
 

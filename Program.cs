@@ -147,19 +147,44 @@ app.MapGet("/health", async (SalesDatabase database, CancellationToken cancellat
 
 app.MapPost("/api/sales", async (HttpContext context, SaleRequest request, SalesDatabase database,
     ReceiptPdfService pdfService, ReceiptEmailService emailService, IOptions<SecurityOptions> security,
-    IOptions<OrganizationOptions> organization) =>
+    IOptions<OrganizationOptions> organization, IConfiguration configuration) =>
 {
     if (!SecureEquals(context.Request.Headers["X-API-Key"], security.Value.ApiKey)) return Results.Unauthorized();
     var validation = Validate(request);
     if (validation is not null) return validation;
     var (sale, created) = await database.CreateSaleAsync(request, organization.Value.Currency, organization.Value.VatPercent);
-    if (created || !string.Equals(sale.EmailStatus, "Sent", StringComparison.OrdinalIgnoreCase))
+    var bowling = request.BowlingInvoiceNumber is not null;
+    var facilityInvoice = bowling || request.InvoicePrefix is not null;
+    var accountsRecipients = (configuration["FACILITY_BOOKING_ACCOUNTS_EMAILS"] ?? "")
+        .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+        .Where(email => !string.Equals(email, sale.CustomerEmail, StringComparison.OrdinalIgnoreCase))
+        .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    var sendAccounts = facilityInvoice && accountsRecipients.Length > 0;
+    sale = await database.DeliverInvoiceAsync(sale.Id, async current =>
     {
-        var emailed = await emailService.SendAsync(sale, pdfService.Create(sale));
-        await database.SetEmailStatusAsync(sale.Id, emailed ? "Sent" : "Pending");
-        sale = sale with { EmailStatus = emailed ? "Sent" : "Pending" };
-    }
-    return Results.Ok(new { created, sale.Id, sale.InvoiceNumber, sale.OrderId, sale.Total, sale.Currency, sale.EmailStatus });
+        if (!bowling && !string.Equals(current.EmailStatus, "Sent", StringComparison.OrdinalIgnoreCase))
+        {
+            var emailed = await emailService.SendAsync(current, pdfService.Create(current), copyInternal: !facilityInvoice);
+            await database.SetEmailStatusAsync(current.Id, emailed ? "Sent" : "Pending");
+            current = current with { EmailStatus = emailed ? "Sent" : "Pending" };
+        }
+
+        if (sendAccounts && !current.AccountsInvoiceSent)
+        {
+            var code = string.IsNullOrWhiteSpace(request.AuthorizationCode) ? "Not provided" : request.AuthorizationCode.Trim();
+            var accountsSale = bowling ? current with { InvoiceNumber = request.BowlingInvoiceNumber! } : current;
+            if (await emailService.SendAsync(accountsSale, pdfService.Create(accountsSale, code),
+                    copyInternal: false, accountsRecipients: accountsRecipients))
+            {
+                await database.MarkAccountsInvoiceSentAsync(current.Id);
+                current = current with { AccountsInvoiceSent = true };
+            }
+        }
+        return current;
+    });
+    var accountsEmailStatus = sendAccounts ? (sale.AccountsInvoiceSent ? "Sent" : "Pending") : "NotConfigured";
+    return Results.Ok(new { created, sale.Id, sale.InvoiceNumber, sale.OrderId, sale.Total, sale.Currency,
+        sale.EmailStatus, AccountsEmailStatus = accountsEmailStatus });
 });
 
 app.MapGet("/api/sales/{id:long}/receipt", async (HttpContext context, long id, SalesDatabase database,

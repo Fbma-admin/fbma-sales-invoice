@@ -13,7 +13,10 @@ public sealed record SaleRequest(
     DateTimeOffset PaymentDate,
     [Required, StringLength(40)] string PaymentMethod,
     [StringLength(120)] string? PaymentReference,
-    DateTimeOffset? BookingDate);
+    DateTimeOffset? BookingDate,
+    [RegularExpression("^(FBMAPAD|FBMAHAL|FBMAMUL)$")] string? InvoicePrefix = null,
+    [RegularExpression("^FBMABOW[0-9]{4,19}$")] string? BowlingInvoiceNumber = null,
+    [StringLength(64)] string? AuthorizationCode = null);
 
 public sealed record CostRequest(
     [Required, StringLength(200)] string Description,
@@ -41,7 +44,8 @@ public sealed record Sale(
     string? PaymentReference,
     DateTimeOffset? BookingDate,
     string EmailStatus,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    bool AccountsInvoiceSent = false);
 
 public sealed record Cost(
     long Id,
