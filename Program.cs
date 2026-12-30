@@ -153,6 +153,10 @@ app.MapPost("/api/sales", async (HttpContext context, SaleRequest request, Sales
     var validation = Validate(request);
     if (validation is not null) return validation;
     var (sale, created) = await database.CreateSaleAsync(request, organization.Value.Currency, organization.Value.VatPercent);
+    if (request.RecordOnly)
+        return Results.Ok(new { created, sale.Id, sale.InvoiceNumber, sale.OrderId, sale.Total, sale.Currency,
+            sale.EmailStatus, AccountsEmailStatus = "Skipped" });
+
     var bowling = request.BowlingInvoiceNumber is not null;
     var facilityInvoice = bowling || request.InvoicePrefix is not null;
     var accountsRecipients = (configuration["FACILITY_BOOKING_ACCOUNTS_EMAILS"] ?? "")

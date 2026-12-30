@@ -13,7 +13,22 @@ public sealed class BookingWorksheetClient(
 
     public async Task<LiveBookingResponse> GetAsync(CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, "api/v2/bookings/live-worksheet");
+        var cms = ReadWorksheetAsync(new Uri("api/v2/bookings/live-worksheet", UriKind.Relative), cancellationToken);
+        if (string.IsNullOrWhiteSpace(_options.BowlingBaseUrl))
+            return await cms;
+
+        var bowling = ReadWorksheetAsync(new Uri(new Uri(_options.BowlingBaseUrl.TrimEnd('/') + "/"),
+            "api/v1/bowling/live-worksheet"), cancellationToken);
+        await Task.WhenAll(cms, bowling);
+        var cmsData = await cms;
+        var bowlingData = await bowling;
+        return new LiveBookingResponse(cmsData.Data.Concat(bowlingData.Data).ToArray(),
+            cmsData.GeneratedAt < bowlingData.GeneratedAt ? cmsData.GeneratedAt : bowlingData.GeneratedAt);
+    }
+
+    private async Task<LiveBookingResponse> ReadWorksheetAsync(Uri uri, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Add("X-API-Key", _security.ApiKey);
         using var response = await httpClient.SendAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();

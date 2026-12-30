@@ -16,7 +16,8 @@ public sealed record SaleRequest(
     DateTimeOffset? BookingDate,
     [RegularExpression("^(FBMAPAD|FBMAHAL|FBMAMUL)$")] string? InvoicePrefix = null,
     [RegularExpression("^FBMABOW[0-9]{4,19}$")] string? BowlingInvoiceNumber = null,
-    [StringLength(64)] string? AuthorizationCode = null);
+    [StringLength(64)] string? AuthorizationCode = null,
+    bool RecordOnly = false);
 
 public sealed record CostRequest(
     [Required, StringLength(200)] string Description,
@@ -90,6 +91,8 @@ public sealed class BookingApiOptions
 {
     [Required, Url]
     public string BaseUrl { get; set; } = "";
+
+    public string BowlingBaseUrl { get; set; } = "";
 }
 
 public sealed record LiveBooking(
