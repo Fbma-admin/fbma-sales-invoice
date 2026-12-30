@@ -196,7 +196,7 @@ app.MapGet("/api/sales/{id:long}/receipt", async (HttpContext context, long id, 
 {
     if (!IsAuthorized(context, security.Value)) return Results.Unauthorized();
     var sale = await database.GetSaleAsync(id);
-    return sale is null ? Results.NotFound() : Results.File(pdfService.Create(sale, asReceipt: true), "application/pdf", inline ? null : $"receipt-{sale.InvoiceNumber}.pdf");
+    return sale is null ? Results.NotFound() : Results.File(pdfService.Create(sale, asReceipt: true), "application/pdf", inline ? null : $"receipt-{sale.ReceiptNumber}.pdf");
 });
 
 app.MapGet("/api/sales/{id:long}", async (long id, SalesDatabase database) =>
@@ -207,6 +207,7 @@ app.MapGet("/api/sales/{id:long}", async (long id, SalesDatabase database) =>
         transactionId = sale.Id,
         sale.OrderId,
         sale.InvoiceNumber,
+        sale.ReceiptNumber,
         sale.CustomerName,
         sale.CustomerEmail,
         customerPhone = sale.CustomerPhone,
@@ -465,7 +466,8 @@ static IReadOnlyList<Sale> ApplySaleFilters(IReadOnlyList<Sale> sales, string? s
         var term = search.Trim();
         query = query.Where(s => s.CustomerName.Contains(term, StringComparison.OrdinalIgnoreCase)
             || s.OrderId.Contains(term, StringComparison.OrdinalIgnoreCase)
-            || s.InvoiceNumber.Contains(term, StringComparison.OrdinalIgnoreCase));
+            || s.InvoiceNumber.Contains(term, StringComparison.OrdinalIgnoreCase)
+            || s.ReceiptNumber.Contains(term, StringComparison.OrdinalIgnoreCase));
     }
     if (!string.IsNullOrWhiteSpace(paymentMethod))
         query = query.Where(s => string.Equals(s.PaymentMethod, paymentMethod.Trim(), StringComparison.OrdinalIgnoreCase));
@@ -480,18 +482,18 @@ static DateTimeOffset ToDubaiTime(DateTimeOffset value) =>
 
 static string BuildTransactionRows(IReadOnlyList<Sale> sales) => string.Join("", sales.Select(s =>
     $"<tr><td data-sort='{s.PaymentDate:O}'>{ToDubaiTime(s.PaymentDate):dd MMM yyyy}<small>{ToDubaiTime(s.PaymentDate):hh:mm tt}</small></td>" +
-    $"<td class='invoice'>{H(s.InvoiceNumber)}</td><td>{H(s.OrderId)}</td><td><strong>{H(s.CustomerName)}</strong></td><td>{H(s.CustomerEmail)}</td>" +
+    $"<td class='invoice'>{H(s.ReceiptNumber)}</td><td>{H(s.OrderId)}</td><td><strong>{H(s.CustomerName)}</strong></td><td>{H(s.CustomerEmail)}</td>" +
     $"<td>{H(s.ItemDescription)}</td><td>{H(s.PaymentMethod)}</td><td><span class='status paid'>Paid</span></td>" +
     $"<td class='money' data-sort='{s.Total}'>{s.Total:N2}</td><td class='row-actions'><button class='row-action details-button' type='button' data-transaction-id='{s.Id}'>View Details</button><a class='row-action' href='/api/sales/{s.Id}/receipt'>Download Receipt</a></td></tr>"));
 
 static string BuildRecentRows(IReadOnlyList<Sale> sales) => string.Join("", sales.Take(10).Select(s =>
     $"<tr><td>{ToDubaiTime(s.PaymentDate):dd MMM yyyy}<small>{ToDubaiTime(s.PaymentDate):hh:mm tt}</small></td>" +
-    $"<td class='invoice'>{H(s.InvoiceNumber)}</td><td>{H(s.OrderId)}</td><td><strong>{H(s.CustomerName)}</strong></td>" +
-    $"<td>{H(s.ItemDescription)}</td><td class='money'>{s.Total:N2}</td><td><a class='row-action' href='/transactions?search={Uri.EscapeDataString(s.InvoiceNumber)}'>View</a></td></tr>"));
+    $"<td class='invoice'>{H(s.ReceiptNumber)}</td><td>{H(s.OrderId)}</td><td><strong>{H(s.CustomerName)}</strong></td>" +
+    $"<td>{H(s.ItemDescription)}</td><td class='money'>{s.Total:N2}</td><td><a class='row-action' href='/transactions?search={Uri.EscapeDataString(s.ReceiptNumber)}'>View</a></td></tr>"));
 
 static string BuildReportRows(IReadOnlyList<Sale> sales) => string.Join("", sales.Select(s =>
     $"<tr><td>{ToDubaiTime(s.PaymentDate):dd MMM yyyy}<small>{ToDubaiTime(s.PaymentDate):hh:mm tt}</small></td>" +
-    $"<td class='invoice'>{H(s.InvoiceNumber)}</td><td>{H(s.OrderId)}</td><td>{H(s.CustomerName)}</td>" +
+    $"<td class='invoice'>{H(s.ReceiptNumber)}</td><td>{H(s.OrderId)}</td><td>{H(s.CustomerName)}</td>" +
     $"<td>{H(s.ItemDescription)}</td><td>{H(s.PaymentMethod)}</td><td class='money'>{s.Total:N2}</td></tr>"));
 
 static string TransactionFilterQuery(DateOnly? from, DateOnly? to, string? search,
@@ -519,7 +521,7 @@ static string DashboardPage(string organization, string username, string csrfTok
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#781832"><title>Dashboard | {{{H(organization)}}}</title><link rel="stylesheet" href="/css/dashboard.css"></head><body>
 {{{PortalHeader(organization, username, csrfToken, "dashboard")}}}
 <main class="wrap"><div class="page-title"><div><h1>Dashboard</h1><p>Overview of verified customer payments and receipts.</p></div></div>
-<section class="kpis dashboard-kpis" aria-label="Transaction summary"><article class="kpi"><div class="kpi-head"><span class="icon collected">↗</span><span>Total Collected</span></div><strong>{{{transactions.Sum(s => s.Total):N2}}} <small>AED</small></strong></article><article class="kpi"><div class="kpi-head"><span class="icon transactions">≡</span><span>Total Transactions</span></div><strong>{{{transactions.Count:N0}}}</strong></article><article class="kpi"><div class="kpi-head"><span class="icon invoices">▤</span><span>Total Receipts</span></div><strong>{{{transactions.Select(s => s.InvoiceNumber).Distinct().Count():N0}}}</strong></article></section>
+<section class="kpis dashboard-kpis" aria-label="Transaction summary"><article class="kpi"><div class="kpi-head"><span class="icon collected">↗</span><span>Total Collected</span></div><strong>{{{transactions.Sum(s => s.Total):N2}}} <small>AED</small></strong></article><article class="kpi"><div class="kpi-head"><span class="icon transactions">≡</span><span>Total Transactions</span></div><strong>{{{transactions.Count:N0}}}</strong></article><article class="kpi"><div class="kpi-head"><span class="icon invoices">▤</span><span>Total Receipts</span></div><strong>{{{transactions.Select(s => s.ReceiptNumber).Distinct().Count():N0}}}</strong></article></section>
 <section class="panel table-panel"><div class="panel-head"><div><h2>Recent Transactions</h2></div><a class="button secondary" href="/transactions">View all transactions</a></div><div class="table-scroll"><table class="recent-table"><thead><tr><th>Date &amp; Time</th><th>Receipt</th><th>Order ID</th><th>Customer</th><th>Item / Activity</th><th>Total (AED)</th><th>Actions</th></tr></thead><tbody>{{{(transactions.Count == 0 ? "<tr class='server-empty'><td colspan='7'><div class='empty-state'><strong>No transactions recorded</strong><p>The database connection succeeded, but no transaction records were found.</p></div></td></tr>" : BuildRecentRows(transactions))}}}</tbody></table></div></section>
 </main><script src="/js/dashboard.js" defer></script></body></html>
 """;

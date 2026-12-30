@@ -46,7 +46,13 @@ public sealed record Sale(
     DateTimeOffset? BookingDate,
     string EmailStatus,
     DateTimeOffset CreatedAt,
-    bool AccountsInvoiceSent = false);
+    bool AccountsInvoiceSent = false,
+    long? BowlingReceiptSequence = null)
+{
+    public string ReceiptNumber => BowlingReceiptSequence is long sequence
+        ? "FBMABW" + sequence.ToString("D4", System.Globalization.CultureInfo.InvariantCulture)
+        : InvoiceNumber;
+}
 
 public sealed record Cost(
     long Id,

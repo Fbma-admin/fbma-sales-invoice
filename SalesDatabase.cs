@@ -44,6 +44,9 @@ public sealed class SalesDatabase(IConfiguration configuration)
                 ALTER TABLE dbo.Sales ADD AccountsInvoiceSent BIT NOT NULL
                     CONSTRAINT DF_Sales_AccountsInvoiceSent DEFAULT (0);
 
+            IF COL_LENGTH(N'dbo.Sales', N'BowlingReceiptSequence') IS NULL
+                ALTER TABLE dbo.Sales ADD BowlingReceiptSequence BIGINT NULL;
+
             IF OBJECT_ID(N'dbo.Costs', N'U') IS NULL
             BEGIN
                 CREATE TABLE dbo.Costs (
@@ -68,12 +71,38 @@ public sealed class SalesDatabase(IConfiguration configuration)
 
             INSERT INTO dbo.NumberSequences(Name, CurrentValue)
             SELECT names.Name, 0
-            FROM (VALUES (N'Invoice'), (N'FBMAPAD'), (N'FBMAHAL'), (N'FBMAMUL')) AS names(Name)
+            FROM (VALUES (N'Invoice'), (N'FBMAPAD'), (N'FBMAHAL'), (N'FBMAMUL'), (N'FBMABW')) AS names(Name)
             WHERE NOT EXISTS (
                 SELECT 1 FROM dbo.NumberSequences WITH (UPDLOCK, HOLDLOCK) WHERE Name = names.Name
             );
             """;
         await command.ExecuteNonQueryAsync();
+
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable);
+        command.Transaction = transaction;
+        command.CommandText = """
+            DECLARE @current BIGINT, @assigned BIGINT;
+            SELECT @current = CurrentValue FROM dbo.NumberSequences WITH (UPDLOCK, HOLDLOCK)
+            WHERE Name = N'FBMABW';
+
+            ;WITH Pending AS (
+                SELECT Id, ROW_NUMBER() OVER (ORDER BY PaymentDate, Id) AS Position
+                FROM dbo.Sales
+                WHERE BowlingReceiptSequence IS NULL AND InvoiceNumber LIKE N'FBMABOW%'
+            )
+            UPDATE sales SET BowlingReceiptSequence = @current + pending.Position
+            FROM dbo.Sales sales INNER JOIN Pending pending ON sales.Id = pending.Id;
+            SET @assigned = ROWCOUNT_BIG();
+
+            UPDATE dbo.NumberSequences SET CurrentValue = @current + @assigned WHERE Name = N'FBMABW';
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.Sales')
+                AND name = N'UX_Sales_BowlingReceiptSequence')
+                CREATE UNIQUE INDEX UX_Sales_BowlingReceiptSequence ON dbo.Sales(BowlingReceiptSequence)
+                    WHERE BowlingReceiptSequence IS NOT NULL;
+            """;
+        await command.ExecuteNonQueryAsync();
+        await transaction.CommitAsync();
     }
 
     public async Task<bool> CanConnectAsync(CancellationToken cancellationToken = default)
@@ -118,6 +147,12 @@ public sealed class SalesDatabase(IConfiguration configuration)
         var sequence = Convert.ToInt64(await sequenceCommand.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
         var invoiceNumber = request.BowlingInvoiceNumber ??
             (prefix + sequence.ToString(prefix is null ? "D2" : "D4", CultureInfo.InvariantCulture));
+        long? bowlingReceiptSequence = null;
+        if (request.BowlingInvoiceNumber is not null)
+        {
+            sequenceCommand.Parameters["@sequenceName"].Value = "FBMABW";
+            bowlingReceiptSequence = Convert.ToInt64(await sequenceCommand.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+        }
         var subtotal = decimal.Round(request.UnitPrice * request.Quantity, 2, MidpointRounding.AwayFromZero);
         var vat = decimal.Round(subtotal * vatPercent / 100m, 2, MidpointRounding.AwayFromZero);
         var now = DateTimeOffset.UtcNow;
@@ -127,10 +162,10 @@ public sealed class SalesDatabase(IConfiguration configuration)
         insert.CommandText = """
             INSERT INTO dbo.Sales(InvoiceNumber, OrderId, CustomerName, CustomerEmail, CustomerPhone,
               ItemDescription, Quantity, UnitPrice, Subtotal, VatAmount, Total, Currency,
-              PaymentDate, PaymentMethod, PaymentReference, BookingDate, EmailStatus, CreatedAt)
+              PaymentDate, PaymentMethod, PaymentReference, BookingDate, EmailStatus, CreatedAt, BowlingReceiptSequence)
             OUTPUT inserted.Id
             VALUES (@invoice, @order, @name, @email, @phone, @item, @quantity, @unit, @subtotal,
-              @vat, @total, @currency, @paymentDate, @method, @reference, @bookingDate, N'Pending', @created);
+              @vat, @total, @currency, @paymentDate, @method, @reference, @bookingDate, N'Pending', @created, @bowlingReceiptSequence);
             """;
         Add(insert, "@invoice", SqlDbType.NVarChar, invoiceNumber, 30);
         Add(insert, "@order", SqlDbType.NVarChar, orderId, 80);
@@ -149,13 +184,14 @@ public sealed class SalesDatabase(IConfiguration configuration)
         AddNullable(insert, "@reference", request.PaymentReference, 120);
         Add(insert, "@bookingDate", SqlDbType.DateTimeOffset, request.BookingDate is null ? DBNull.Value : request.BookingDate.Value);
         Add(insert, "@created", SqlDbType.DateTimeOffset, now);
+        Add(insert, "@bowlingReceiptSequence", SqlDbType.BigInt, (object?)bowlingReceiptSequence ?? DBNull.Value);
         var id = Convert.ToInt64(await insert.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
         await transaction.CommitAsync();
 
         return (new Sale(id, invoiceNumber, orderId, request.CustomerName.Trim(), request.CustomerEmail.Trim(),
             request.CustomerPhone, request.ItemDescription.Trim(), request.Quantity, request.UnitPrice, subtotal, vat,
             subtotal + vat, currency, request.PaymentDate, request.PaymentMethod.Trim(), request.PaymentReference,
-            request.BookingDate, "Pending", now), true);
+            request.BookingDate, "Pending", now, BowlingReceiptSequence: bowlingReceiptSequence), true);
     }
 
     public async Task<Sale?> GetSaleAsync(long id)
@@ -299,7 +335,8 @@ public sealed class SalesDatabase(IConfiguration configuration)
         reader.GetString(reader.GetOrdinal("PaymentMethod")), NullableString(reader, "PaymentReference"),
         NullableDate(reader, "BookingDate"), reader.GetString(reader.GetOrdinal("EmailStatus")),
         reader.GetFieldValue<DateTimeOffset>(reader.GetOrdinal("CreatedAt")),
-        reader.GetBoolean(reader.GetOrdinal("AccountsInvoiceSent")));
+        reader.GetBoolean(reader.GetOrdinal("AccountsInvoiceSent")),
+        reader.IsDBNull(reader.GetOrdinal("BowlingReceiptSequence")) ? null : reader.GetInt64(reader.GetOrdinal("BowlingReceiptSequence")));
 
     private static void Add(SqlCommand command, string name, SqlDbType type, object value, int? size = null)
     {

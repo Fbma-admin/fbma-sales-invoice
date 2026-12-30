@@ -28,7 +28,7 @@ public sealed class ReceiptPdfService(IOptions<OrganizationOptions> organization
             Text(48, 790, 16, _organization.Name, true);
         var document = asReceipt ? "Receipt" : "Invoice";
         Text(48, 688, 13, document.ToUpperInvariant(), true);
-        Text(390, 790, 10, $"{document} No: {sale.InvoiceNumber}", true);
+        Text(390, 790, 10, $"{document} No: {(asReceipt ? sale.ReceiptNumber : sale.InvoiceNumber)}", true);
         Text(390, 774, 9, $"Order ID: {sale.OrderId}");
         Text(390, 758, 9, $"Date: {sale.PaymentDate.LocalDateTime:dd MMM yyyy, h:mm tt}");
         Line(48, 674, 547, 674);
@@ -108,7 +108,7 @@ public sealed class ReceiptPdfService(IOptions<OrganizationOptions> organization
             var y = 702d;
             foreach (var sale in pageSales)
             {
-                Text(42, y, 7.5, Limit(sale.InvoiceNumber, 20));
+                Text(42, y, 7.5, Limit(sale.ReceiptNumber, 20));
                 Text(132, y, 7.5, Limit(sale.OrderId, 17));
                 Text(212, y, 7.5, Limit(sale.CustomerName, 24));
                 Text(340, y, 7.5, sale.PaymentDate.LocalDateTime.ToString("dd MMM yyyy"));
