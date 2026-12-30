@@ -8,7 +8,7 @@ public sealed class ReceiptPdfService(IOptions<OrganizationOptions> organization
 {
     private readonly OrganizationOptions _organization = organizationOptions.Value;
 
-    public byte[] Create(Sale sale, string? accountsAuthorizationCode = null)
+    public byte[] Create(Sale sale, string? accountsAuthorizationCode = null, bool asReceipt = false)
     {
         var content = new StringBuilder();
         content.AppendLine("1 g 0 0 595 842 re f 0 g");
@@ -26,8 +26,9 @@ public sealed class ReceiptPdfService(IOptions<OrganizationOptions> organization
             content.AppendLine("q 250 0 0 116 48 710 cm /Im1 Do Q");
         else
             Text(48, 790, 16, _organization.Name, true);
-        Text(48, 688, 13, "INVOICE", true);
-        Text(390, 790, 10, $"Invoice No: {sale.InvoiceNumber}", true);
+        var document = asReceipt ? "Receipt" : "Invoice";
+        Text(48, 688, 13, document.ToUpperInvariant(), true);
+        Text(390, 790, 10, $"{document} No: {sale.InvoiceNumber}", true);
         Text(390, 774, 9, $"Order ID: {sale.OrderId}");
         Text(390, 758, 9, $"Date: {sale.PaymentDate.LocalDateTime:dd MMM yyyy, h:mm tt}");
         Line(48, 674, 547, 674);
@@ -66,7 +67,7 @@ public sealed class ReceiptPdfService(IOptions<OrganizationOptions> organization
         if (sale.BookingDate is not null)
             Text(48, 452, 9, $"Booking date: {sale.BookingDate.Value.LocalDateTime:dd MMM yyyy, h:mm tt}");
         Text(48, 342, 10, "Thanks and come again!", true);
-        Text(48, 322, 8, "This invoice was generated electronically.");
+        Text(48, 322, 8, $"This {document.ToLowerInvariant()} was generated electronically.");
 
         return BuildPdf([content.ToString()], logo);
     }
@@ -95,7 +96,7 @@ public sealed class ReceiptPdfService(IOptions<OrganizationOptions> organization
                 : $"Period: {from?.ToString("dd MMM yyyy") ?? "Beginning"} to {to?.ToString("dd MMM yyyy") ?? "Today"}";
             Text(42, 758, 8, range);
             Line(42, 748, 553, 748);
-            Text(42, 730, 8, "Invoice", true);
+            Text(42, 730, 8, "Receipt", true);
             Text(132, 730, 8, "Order", true);
             Text(212, 730, 8, "Customer", true);
             Text(340, 730, 8, "Paid", true);
